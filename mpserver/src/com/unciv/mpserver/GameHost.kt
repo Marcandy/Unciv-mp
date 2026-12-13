@@ -27,7 +27,7 @@ class Seat(val civ: String, val token: String, val team: String?) {
     /** Last authenticated request. A seat is PRESENT while this is recent; 0 = explicitly left. */
     @Volatile var lastSeen: Long = 0
 
-    fun presence(now: Long): Presence = if (now - lastSeen < PRESENT_WINDOW_MS) Presence.PRESENT else Presence.OFFLINE
+    fun presence(now: Long): Presence = if (lastSeen != 0L && now - lastSeen < PRESENT_WINDOW_MS) Presence.PRESENT else Presence.OFFLINE
 
     companion object { const val PRESENT_WINDOW_MS = 120_000L }
 }
@@ -72,6 +72,14 @@ class GameHost private constructor(
         const val MAX_PLAN = 500
 
         fun create(gameId: String, requested: CreateGameRequest, dataDir: File): GameHost {
+            val problems = requested.problems()
+            val ruleset = RulesetCache[BaseRuleset.Civ_V_GnK.fullName]!!
+            require(problems.isEmpty()) { problems.joinToString("; ") }
+            require(requested.mapSize in MapSize.names()) { "unknown mapSize: ${requested.mapSize}" }
+            require(requested.difficulty in ruleset.difficulties) { "unknown difficulty: ${requested.difficulty}" }
+            require(requested.teams.values.flatten().all { ruleset.nations[it]?.isMajorCiv == true }) {
+                "teams must contain major nations from Gods & Kings"
+            }
             val request = if (!requested.randomLeaders) requested else requested.copy(teams = TeamRules.randomizeTeams(
                 requested.teams, requested.externalSeats,
                 RulesetCache[BaseRuleset.Civ_V_GnK.fullName]!!.nations.values.filter { it.isMajorCiv }.map { it.name }, requested.seed))
@@ -134,7 +142,24 @@ class GameHost private constructor(
 
     fun civ(name: String): Civilization? = game.civilizations.firstOrNull { it.civName == name }
 
-    fun touch(civName: String) { seats[civName]?.lastSeen = System.currentTimeMillis() }
+    fun touch(civName: String, now: Long = System.currentTimeMillis()) {
+        val seat = seats[civName] ?: return
+        seat.lastSeen = now
+        if (paused && winningTeam == null && civ(civName)?.isAlive() == true) {
+            paused = false
+            roundOpenedAt = now
+        }
+    }
+
+    private fun presentPlayers(now: Long) = seats.values.filter {
+        it.presence(now) == Presence.PRESENT && civ(it.civ)?.isAlive() == true
+    }
+
+    private fun checkTurn(expectedTurn: Int?) {
+        check(expectedTurn == null || expectedTurn == game.turns) {
+            "expected turn $expectedTurn but current turn is ${game.turns}; refresh your view"
+        }
+    }
 
     fun view(civName: String): CivViewDto =
         MaskedView.build(game, civ(civName) ?: error("Unknown civ $civName")) { TeamRules.teamOf(request.teams, it) }
@@ -156,9 +181,11 @@ class GameHost private constructor(
     // ---------------- Planning ----------------
 
     fun submitIntents(batch: IntentBatch): IntentBatchResult {
+        checkTurn(batch.expectedTurn)
         val civ = civ(batch.civ) ?: error("Unknown civ ${batch.civ}")
         require(batch.civ in seats) { "${batch.civ} is not an external seat" }
         check(winningTeam == null) { "game is over" }
+        check(civ.isAlive()) { "${batch.civ} is eliminated" }
         check(batch.civ !in commits) { "${batch.civ} already committed turn ${game.turns}" }
         require(batch.intents.size + plans[batch.civ].orEmpty().size <= MAX_PLAN) { "plan larger than $MAX_PLAN intents" }
         // Durable before acknowledged: a crash re-applies it on restore.
@@ -177,8 +204,10 @@ class GameHost private constructor(
     }
 
     fun commit(req: CommitRequest): CommitResult {
+        checkTurn(req.expectedTurn)
         require(req.civ in seats) { "${req.civ} is not an external seat" }
         check(winningTeam == null) { "game is over" }
+        check(civ(req.civ)?.isAlive() == true) { "${req.civ} is eliminated" }
         if (req.civ !in commits) {
             store.appendPlan(PlanLogEntry(game.turns, commit = req))
             commits[req.civ] = req
@@ -195,12 +224,12 @@ class GameHost private constructor(
     }
 
     private fun waitingFor(now: Long = System.currentTimeMillis()) =
-        seats.values.filter { it.presence(now) == Presence.PRESENT && it.civ !in commits }.map { it.civ }
+        presentPlayers(now).filter { it.civ !in commits }.map { it.civ }
 
     /** Seals and resolves the round when it is due. Called on every commit and once a second by the scheduler. */
     fun tick(now: Long = System.currentTimeMillis()): RoundResult? {
         if (winningTeam != null) return null
-        val present = seats.values.filter { it.presence(now) == Presence.PRESENT }
+        val present = presentPlayers(now)
         if (present.isEmpty()) {
             // Nobody to wait for, and nobody to play for: pause rather than let the world run unattended.
             paused = true

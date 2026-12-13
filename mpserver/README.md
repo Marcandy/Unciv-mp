@@ -92,3 +92,19 @@ to create a game). Note that agents running on the server host can read `data/ga
 3. WebSocket push of round results; push notifications (APNs/FCM).
 4. Team features: shared vision in the masker, team-grouped starts, teammate open borders.
 5. Measure a 16-civ map on a mid-range Android phone (client apply time per round).
+
+## Round reliability and client retries
+
+Send `expectedTurn` (the turn from the planning view) with `IntentBatch` and
+`CommitRequest`. A mismatched turn returns HTTP 409 before persisting the request;
+refresh the view and re-plan. The field is optional for legacy clients. Python callers
+can pass `expected_turn=turn` to `Seat.submit` and `Seat.end_turn`.
+
+A living seat's first authenticated request starts a paused round's timer. Further
+heartbeats do not extend it. Eliminated seats can read their views but cannot submit
+plans or commits, block living players, or keep unattended rounds running.
+
+Creation validates map size, difficulty, teams, seats, and timer settings before creating
+files. Recovery repairs an unfinished journal tail; corruption in a complete journal
+record stops startup for investigation instead of silently discarding actions.
+See [the architecture, five-fix plan, and adversarial review](docs/reliability-review.md).

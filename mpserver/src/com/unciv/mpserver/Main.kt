@@ -89,7 +89,7 @@ private suspend fun RoutingCall.authorizedFor(host: GameHost, civ: String): Bool
         respond(HttpStatusCode.Forbidden, mapOf("error" to "seat token required for $civ"))
         return false
     }
-    host.touch(civ)
+    withContext(gameThread) { host.touch(civ) }
     return true
 }
 
@@ -232,9 +232,8 @@ fun main(args: Array<String>) {
 private fun restoreLatest(): GameHost? {
     val dirs = GameRegistry.dataDir.listFiles { f -> File(f, "meta.json").exists() }.orEmpty()
     val latest = dirs.maxByOrNull { File(it, "save.txt").lastModified() } ?: return null
-    return runCatching { GameHost.restore(latest) }.onFailure {
-        println("Could not restore ${latest.name}: ${it.message}")
-    }.getOrNull()
+    // Fail startup on corruption: accepting a new game would hide the existing game.
+    return GameHost.restore(latest)
 }
 
 /**
