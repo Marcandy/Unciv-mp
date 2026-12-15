@@ -41,6 +41,10 @@ data class CreateGameRequest(
 ) {
     fun problems(): List<String> = buildList {
         val nations = teams.values.flatten()
+        if (teams.keys.any { it.isBlank() }) add("team names must not be blank")
+        if (externalSeats.size != externalSeats.toSet().size) add("external seats must be unique")
+        if (warFromTurn < 0) add("warFromTurn must be non-negative")
+        addAll(turnTimer.problems())
         if (teams.size < 2) add("need at least 2 teams")
         if (teams.values.any { it.isEmpty() }) add("every team needs at least one nation")
         if (nations.size != nations.toSet().size) add("a nation is on more than one team")
@@ -60,10 +64,17 @@ data class TurnTimer(
     val rampFromTurn: Int = 50,
     val rampToTurn: Int = 100,
 ) {
+    fun problems(): List<String> = buildList {
+        if (earlySeconds <= 0 || lateSeconds <= 0) add("turn timer seconds must be positive")
+        if (rampFromTurn < 0 || rampToTurn <= rampFromTurn)
+            add("turn timer requires 0 <= rampFromTurn < rampToTurn")
+    }
+
     fun secondsFor(turn: Int): Int = when {
         turn <= rampFromTurn -> earlySeconds
         turn >= rampToTurn -> lateSeconds
-        else -> earlySeconds + (lateSeconds - earlySeconds) * (turn - rampFromTurn) / (rampToTurn - rampFromTurn)
+        else -> (earlySeconds.toLong() + (lateSeconds.toLong() - earlySeconds) *
+            (turn.toLong() - rampFromTurn) / (rampToTurn.toLong() - rampFromTurn)).toInt()
     }
 }
 
@@ -93,7 +104,11 @@ data class Intent(
 )
 
 @Serializable
-data class IntentBatch(val civ: String, val intents: List<Intent>, val reasoning: String? = null)
+data class IntentBatch(
+    val civ: String, val intents: List<Intent>, val reasoning: String? = null,
+    /** Snapshot turn; omitted only by legacy clients. Mismatches return HTTP 409. */
+    val expectedTurn: Int? = null,
+)
 
 @Serializable
 data class IntentResult(val intent: Intent, val accepted: Boolean, val reason: String)
@@ -107,7 +122,7 @@ data class IntentBatchResult(val turn: Int, val results: List<IntentResult>)
  * diplomacy or spending. Without it, anything not ordered simply waits, as in single player.
  */
 @Serializable
-data class CommitRequest(val civ: String, val delegateRest: Boolean = true)
+data class CommitRequest(val civ: String, val delegateRest: Boolean = true, val expectedTurn: Int? = null)
 
 @Serializable
 data class CommitResult(

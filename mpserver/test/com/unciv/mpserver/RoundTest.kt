@@ -4,6 +4,7 @@ import com.unciv.logic.civilization.diplomacy.DiplomaticStatus
 import com.unciv.logic.map.HexMath
 import com.unciv.models.ruleset.tile.ResourceType
 import com.unciv.models.ruleset.unique.UniqueType
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -201,6 +202,107 @@ class RoundTest {
         val round = restored.commit(CommitRequest("Germany")).round!!
         assertTrue(round.intentResults["America"]!!.single().accepted)
         assertEquals(1, restored.game.turns)
+    }
+
+    @Test fun staleRequestsCannotChangeTheNextRoundOrItsJournal() {
+        val host = newHost(seats = listOf("America"))
+        host.touch("America")
+        assertTrue(host.commit(CommitRequest("America", expectedTurn = 0)).sealed)
+        assertThrows(IllegalStateException::class.java) { host.commit(CommitRequest("America", expectedTurn = 0)) }
+        assertThrows(IllegalStateException::class.java) {
+            host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "stale")), expectedTurn = 0))
+        }
+        assertThrows(IllegalStateException::class.java) { host.commit(CommitRequest("America", expectedTurn = 2)) }
+        assertFalse(host.summary().seats.first { it.civ == "America" }.committed)
+        assertTrue(GameStore(File(dataDir, "t")).load()!!.third.isEmpty())
+        assertTrue(host.submitIntents(IntentBatch("America", listOf(Intent("note")), expectedTurn = 1)).results.single().accepted)
+        assertTrue(host.commit(CommitRequest("America", expectedTurn = 1)).sealed)
+    }
+
+    @Test fun invalidCreationFailsBeforeWritingFiles() {
+        val invalid = listOf(
+            CreateGameRequest(mapSize = "typo"),
+            CreateGameRequest(difficulty = "typo"),
+            CreateGameRequest(externalSeats = listOf("America", "America")),
+            CreateGameRequest(turnTimer = TurnTimer(earlySeconds = 0)),
+            CreateGameRequest(warFromTurn = -1),
+            CreateGameRequest(teams = teams + ("Axis" to listOf("not a nation")))
+        )
+        invalid.forEachIndexed { index, request ->
+            assertThrows(IllegalArgumentException::class.java) { GameHost.create("invalid$index", request, dataDir) }
+            assertFalse(File(dataDir, "invalid$index").exists())
+        }
+    }
+
+    @Test fun tornJournalTailIsRepairedBeforeNewAcknowledgedPlans() {
+        val host = newHost()
+        host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "first"))))
+        val journal = File(dataDir, "t/plans.jsonl")
+        journal.appendText("{\"turn\":0,\"batch\":")
+        val restored = GameHost.restore(File(dataDir, "t"))!!
+        restored.submitIntents(IntentBatch("America", listOf(Intent("note", text = "second"))))
+        val twiceRestored = GameHost.restore(File(dataDir, "t"))!!
+        twiceRestored.touch("America")
+        val result = twiceRestored.commit(CommitRequest("America", delegateRest = false)).round!!
+        assertEquals(listOf("first", "second"), result.intentResults["America"]!!.map { it.intent.text })
+    }
+
+    @Test fun completedCorruptJournalRecordsFailRecovery() {
+        newHost()
+        val journal = File(dataDir, "t/plans.jsonl")
+        journal.writeText("not json\n")
+        assertThrows(IllegalStateException::class.java) { GameHost.restore(File(dataDir, "t")) }
+        assertEquals("not json\n", journal.readText())
+    }
+
+    @Test fun oldJournalRecordsAreNotReplayedAfterSaveAdvanced() {
+        val host = newHost(seats = listOf("America"))
+        host.touch("America")
+        host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "old"))))
+        val oldJournal = File(dataDir, "t/plans.jsonl").readText()
+        host.commit(CommitRequest("America"))
+        File(dataDir, "t/plans.jsonl").writeText(oldJournal)
+        val restored = GameHost.restore(File(dataDir, "t"))!!
+        restored.touch("America")
+        assertTrue(restored.commit(CommitRequest("America")).round!!.intentResults["America"]!!.isEmpty())
+    }
+
+    private fun eliminate(host: GameHost, name: String) {
+        host.civ(name)!!.units.getCivUnits().toList().forEach { it.destroy() }
+        assertTrue(host.civ(name)!!.isDefeated())
+    }
+
+    @Test fun eliminatedSeatsCannotBlockLivingPlayers() {
+        val host = newHost()
+        eliminate(host, "Germany")
+        host.touch("America"); host.touch("Germany")
+        assertThrows(IllegalStateException::class.java) { host.commit(CommitRequest("Germany")) }
+        assertThrows(IllegalStateException::class.java) { host.submitIntents(IntentBatch("Germany", listOf(Intent("note")))) }
+        assertEquals("Germany", host.view("Germany").me.civ)
+        assertTrue(host.commit(CommitRequest("America")).sealed)
+    }
+
+    @Test fun eliminatedSpectatorsDoNotKeepAnUnattendedGameRunning() {
+        val host = newHost()
+        eliminate(host, "Germany")
+        host.touch("Germany")
+        assertNull(host.tick())
+        assertNull(host.deadline())
+        assertEquals(0, host.game.turns)
+    }
+
+    @Test fun heartbeatStartsTimerWithoutExtendingItAndResumeGetsFreshTimer() {
+        val host = newHost()
+        val now = System.currentTimeMillis()
+        host.touch("America", now)
+        assertEquals(now + 12_000, host.deadline())
+        host.touch("America", now + 1000)
+        assertEquals(now + 12_000, host.deadline())
+        assertNull(host.tick(now + Seat.PRESENT_WINDOW_MS + 1000))
+        assertNull(host.deadline())
+        host.touch("America", now + Seat.PRESENT_WINDOW_MS + 2000)
+        assertEquals(now + Seat.PRESENT_WINDOW_MS + 14_000, host.deadline())
+        assertFalse(Seat("America", "token", "Allies").presence(1) == Presence.PRESENT)
     }
 
     @Test fun teamOrderInterleavesTeamsAndTheLeadRotates() {

@@ -5,6 +5,7 @@ import com.unciv.logic.files.UncivFiles
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -48,11 +49,29 @@ class GameStore(val dir: File) {
         if (!metaFile.exists() || !saveFile.exists()) return null
         val meta = json.decodeFromString(GameMeta.serializer(), metaFile.readText())
         val game = UncivFiles.gameInfoFromString(saveFile.readText())
-        val plans = if (plansFile.exists()) plansFile.readLines().filter { it.isNotBlank() }
-            .mapNotNull { runCatching { json.decodeFromString(PlanLogEntry.serializer(), it) }.getOrNull() }
-            .filter { it.turn == game.turns }
-        else emptyList()
+        val plans = readPlans().filter { it.turn == game.turns }
         return Triple(meta, game, plans)
+    }
+
+    /** Newline is the record boundary. Only an unfinished tail may be discarded after a crash. */
+    private fun readPlans(): List<PlanLogEntry> {
+        if (!plansFile.exists()) return emptyList()
+        val bytes = plansFile.readBytes()
+        val completeLength = bytes.indexOfLast { it == '\n'.code.toByte() } + 1
+        val complete = bytes.copyOf(completeLength).toString(Charsets.UTF_8)
+        val entries = complete.lineSequence().filter { it.isNotBlank() }.mapIndexed { index, line ->
+            try {
+                json.decodeFromString(PlanLogEntry.serializer(), line)
+            } catch (e: Exception) {
+                throw IllegalStateException("Corrupt plan journal at line ${index + 1}", e)
+            }
+        }.toList()
+        // Repair before any future append, otherwise the next acknowledged record joins the torn tail.
+        if (completeLength != bytes.size) RandomAccessFile(plansFile, "rw").use {
+            it.setLength(completeLength.toLong())
+            it.fd.sync()
+        }
+        return entries
     }
 
     private fun atomicWrite(target: File, text: String) {
