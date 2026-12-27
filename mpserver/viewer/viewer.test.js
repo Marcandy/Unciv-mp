@@ -8,7 +8,7 @@ const template = fs.readFileSync(__dirname + "/template.html", "utf8");
 const demo = fs.readFileSync(__dirname + "/replay.html", "utf8");
 const data = JSON.parse(demo.split("const DATA = ")[1].split(";\nconst $")[0]);
 
-function render(frames, html = template) {
+function render(frames, html = template, savedTurn) {
   const canvas = new Proxy({}, { get: () => () => {} });
   const elements = {};
   for (const [, id] of html.matchAll(/ id="([^"]+)"/g)) {
@@ -16,7 +16,7 @@ function render(frames, html = template) {
   }
   const script = html.split("<script>")[1].split("</script>")[0];
   vm.runInNewContext(script.replace("/*REPLAY_DATA*/null", "input"), {
-    input: { ...data, frames },
+    input: { ...data, frames, savedTurn },
     document: { getElementById: id => elements[id] },
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
   });
@@ -57,6 +57,12 @@ test("a lost frame does not move an order into an earlier turn", () => {
   ui.slider.value = 0;
   ui.slider.input();
   assert.doesNotMatch(ui.log.innerHTML, /turn one/);
+});
+
+test("a missing final frame leaves the last recorded map visible with a warning", () => {
+  const ui = render([frame(0), frame(1)], template, 2);
+  assert.match(ui.meta.textContent, /2 turns.*1 missing frame/);
+  assert.equal(ui.turnLabel.textContent, "Turn 1");
 });
 
 test("no surviving frames and a game at turn zero are distinct", () => {

@@ -3,8 +3,8 @@
 ## Current checkpoint
 
 Cycle 7 verified on `top-four/replay-accuracy` from clean `master` at `46b5d536b`.
-20 outcomes across seven cycles. HB-1 and HB-2 still await the owner. Check the fork for the branch's
-PR and its merge state before resuming. Local delivery evidence is in mpserver/DEV-DIARY.md.
+20 outcomes across seven cycles. HB-1 and HB-2 still await the owner.
+Check [PR #5](https://github.com/Marcandy/Unciv-mp/pull/5) for merge state before resuming. Local delivery evidence is in mpserver/DEV-DIARY.md.
 
 C items, not built: "cannot build X now" does not say the queue is full; a malformed request body gets a vague 400; the brief does not say
 who won (the summary does); `strategist.py` still offers war declarations and does not use the new orders.
@@ -25,6 +25,11 @@ The combined run passed 63 multiplayer, 3 agent and 5 viewer tests. Live Tiny ga
 comparison after restart and offline Chrome checks for mixed seats, missing frames and no frames.
 The bundled demo alone masked the timing mismatch. Historical exports lack per-seat modes and cannot
 reconstruct lost orders. No new dependencies. No full core, Android, desktop or external model run.
+
+Review of ad81c322d exposed a missing final frame. A two-turn game appeared to have only one turn.
+The first PR commit failed both new regression tests. New exports pair the durable savedTurn with a
+snapshot of the frame list. The viewer preserves the last recorded map and flags the missing frame.
+After review, 64 Kotlin, 3 Python and 6 viewer tests passed.
 
 Files include GameHost, Protocol, OrdersTest, viewer template and demo, viewer.test.js, check config
 and mpserver README. Roll back the viewer and additive fields together if needed. Existing frames

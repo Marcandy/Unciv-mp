@@ -446,7 +446,8 @@ class GameHost private constructor(
                 inner?.let { "#" + it.toString().take(6) } ?: "#222222", c.isCityState)
         },
         seats.keys.toList(),
-        frames,
+        frames.toList(),
+        savedTurn = turn.value,
     )
 }
 

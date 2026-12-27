@@ -285,6 +285,8 @@ data class ReplayData(
     val civs: List<CivColor>,
     val externalSeats: List<String>,
     val frames: List<ReplayFrame>,
+    /** Last durable game turn, even if the replay lost its final frame. Absent on older exports. */
+    val savedTurn: Int? = null,
 )
 
 @Serializable

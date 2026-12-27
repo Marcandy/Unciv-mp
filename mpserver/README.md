@@ -119,7 +119,8 @@ Share it only with people allowed to see the whole game.
 
 The map shows the start of the selected turn. Seat labels show who handled the preceding round.
 New frames include resolved orders even without a written explanation and omit private note orders.
-Older recordings may only say that a seat went offline. The viewer flags missing frames and shows
+Older recordings may only say that a seat went offline. New exports include the last saved turn so
+the viewer can flag gaps even at the end of the recording. It shows
 only the timing categories measured by that version of the server.
 
 Run `node --test mpserver/viewer/viewer.test.js` to check playback and timing calculations against

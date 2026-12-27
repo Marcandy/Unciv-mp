@@ -334,6 +334,20 @@ class OrdersTest {
 
     // ---- Restart ----
 
+    @Test fun missingFinalFrameDoesNotShortenTheSavedGame() {
+        val host = newHost("America")
+        host.autoplay(2)
+        val history = java.io.File(dataDir, "o/frames.jsonl")
+        history.writeText(history.readLines().take(2).joinToString("\n") + "\n{")
+        val again = restored()
+        val replay = again.replay()
+        assertEquals(2, again.summary().turn)
+        assertEquals(listOf(0, 1), replay.frames.map { it.turn })
+        assertTrue("missing saved turn", """"savedTurn":2""" in Json.encodeToString(ReplayData.serializer(), replay))
+        again.autoplay(1)
+        assertEquals(listOf(0, 1), replay.frames.map { it.turn })
+    }
+
     @Test fun replayRecordsWhoPlayedEachSeatBeforeAndAfterHandoff() {
         val host = newHost("America", "Germany")
         host.leave("Germany")
