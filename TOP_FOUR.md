@@ -2,15 +2,38 @@
 
 ## Current checkpoint
 
-Stopped 2026-12-26 after cycle 6. 16 outcomes verified, 10 A and 6 B. No independent A or B work
-survived the rescan. HB-1 (team communication) and HB-2 (new player actions) await the owner.
-Cycles 1–6 are bundled in [PR #4](https://github.com/Marcandy/Unciv-mp/pull/4) against the fork's `master`.
-Follow the commit, PR, adversarial review and merge workflow in `.top-four/project.md`.
+Cycle 7 verified on `top-four/replay-accuracy` from clean `master` at `46b5d536b`.
+20 outcomes across seven cycles. HB-1 and HB-2 still await the owner.
+Check [PR #5](https://github.com/Marcandy/Unciv-mp/pull/5) for merge state before resuming. Local delivery evidence is in mpserver/DEV-DIARY.md.
 
 C items, not built: "cannot build X now" does not say the queue is full; a malformed request body gets a vague 400; the brief does not say
 who won (the summary does); `strategist.py` still offers war declarations and does not use the new orders.
 
 ## History
+
+### Cycle 7, 2026-12-27
+
+| ID | Tier | Reproduction and outcome |
+| --- | --- | --- |
+| c7-1 | A | The current server produced NaN chart values. The viewer now measures seat and turn work separately and preserves the old demo's masking times. |
+| c7-2 | A | Losing frame 1 dated a turn 1 order as turn 0. A history with no frames crashed. Playback now uses recorded turns, flags gaps and handles empty histories. |
+| c7-3 | B | Mining was absent without reasoning. New admin frames include order results independently of reasoning and exclude private note orders. |
+| c7-4 | B | A generic offline message gave no seat name. Per-frame modes now distinguish Germany's AI coverage from America's plan and England's later entry. |
+
+Each change failed its acceptance case on the corresponding snapshot and passed after the fix.
+The combined run passed 63 multiplayer, 3 agent and 5 viewer tests. Live Tiny game, exact frame
+comparison after restart and offline Chrome checks for mixed seats, missing frames and no frames.
+The bundled demo alone masked the timing mismatch. Historical exports lack per-seat modes and cannot
+reconstruct lost orders. No new dependencies. No full core, Android, desktop or external model run.
+
+Review of ad81c322d exposed a missing final frame. A two-turn game appeared to have only one turn.
+The first PR commit failed both new regression tests. New exports pair the durable savedTurn with a
+snapshot of the frame list. The viewer preserves the last recorded map and flags the missing frame.
+After review, 64 Kotlin, 3 Python and 6 viewer tests passed.
+
+Files include GameHost, Protocol, OrdersTest, viewer template and demo, viewer.test.js, check config
+and mpserver README. Roll back the viewer and additive fields together if needed. Existing frames
+decode without the new field. Previous six cycles merged in [PR #4](https://github.com/Marcandy/Unciv-mp/pull/4).
 
 ### Adversarial review of PR #4, 2026-12-27
 

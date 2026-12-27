@@ -264,6 +264,8 @@ data class ReplayFrame(
     val events: List<String> = emptyList(),
     /** True when an external seat was played by Unciv AI this round. */
     val offline: Boolean = false,
+    /** External seats at this frame. Null map for legacy frames, null mode if the seat did not act. */
+    val seatModes: Map<String, String?>? = null,
 )
 
 @Serializable
@@ -283,6 +285,8 @@ data class ReplayData(
     val civs: List<CivColor>,
     val externalSeats: List<String>,
     val frames: List<ReplayFrame>,
+    /** Last durable game turn, even if the replay lost its final frame. Absent on older exports. */
+    val savedTurn: Int? = null,
 )
 
 @Serializable

@@ -334,6 +334,64 @@ class OrdersTest {
 
     // ---- Restart ----
 
+    @Test fun missingFinalFrameDoesNotShortenTheSavedGame() {
+        val host = newHost("America")
+        host.autoplay(2)
+        val history = java.io.File(dataDir, "o/frames.jsonl")
+        history.writeText(history.readLines().take(2).joinToString("\n") + "\n{")
+        val again = restored()
+        val replay = again.replay()
+        assertEquals(2, again.summary().turn)
+        assertEquals(listOf(0, 1), replay.frames.map { it.turn })
+        assertTrue("missing saved turn", """"savedTurn":2""" in Json.encodeToString(ReplayData.serializer(), replay))
+        again.autoplay(1)
+        assertEquals(listOf(0, 1), replay.frames.map { it.turn })
+    }
+
+    @Test fun replayRecordsWhoPlayedEachSeatBeforeAndAfterHandoff() {
+        val host = newHost("America", "Germany")
+        host.leave("Germany")
+        host.commit(CommitRequest("America", delegateRest = false))
+        host.assignSeat("England")
+        host.touch("England")
+        host.commit(CommitRequest("America"))
+        host.commit(CommitRequest("England"))
+        val frames = restored().replay().frames
+        val first = Json.encodeToString(ReplayFrame.serializer(), frames[1])
+        assertTrue("missing player mode", """"America":"PLAN"""" in first)
+        assertTrue("missing offline seat", """"Germany":"AI"""" in first)
+        assertFalse("late joiner shown early", """"England":"AI"""" in first)
+        assertTrue(frames[1].offline)
+        val next = Json.encodeToString(ReplayFrame.serializer(), frames[2])
+        assertTrue("missing late joiner", """"England":"PLAN+AI"""" in next)
+    }
+
+    @Test fun replayIncludesResolvedOrdersWithoutReasoningButOmitsPrivateNotes() {
+        val host = newHost("America", "Germany")
+        host.submitIntents(IntentBatch("America", listOf(
+            Intent("research", tech = "Mining"), Intent("note", text = "private")
+        )))
+        host.commit(CommitRequest("America"))
+        host.commit(CommitRequest("Germany"))
+        val decisions = host.replay().frames.last().agentDecisions
+        assertEquals(listOf("America"), decisions.map { it.civ })
+        assertEquals("Mining", decisions.single().results.single().intent.tech)
+        assertFalse("private" in decisions.toString())
+        assertTrue(host.view("Germany").lastOrders.isEmpty())
+        assertEquals(2, host.view("America").lastOrders.size)
+        assertEquals(decisions, restored().replay().frames.last().agentDecisions)
+    }
+
+    @Test fun replayKeepsReasoningAloneAndSkipsAnEmptySeat() {
+        val host = newHost("America", "Germany")
+        host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "private")), reasoning = "Wait"))
+        host.commit(CommitRequest("America"))
+        host.commit(CommitRequest("Germany"))
+        val dispatch = host.replay().frames.last().agentDecisions.single()
+        assertEquals("Wait", dispatch.reasoning)
+        assertTrue(dispatch.results.isEmpty())
+    }
+
     @Test fun aRestartKeepsTheLastResultsAndTheReplay() {
         val host = newHost("America")
         submitJson(host, """{"civ":"America","intents":[{"type":"research","tech":"Mining"}]}""")

@@ -111,6 +111,21 @@ shared vision, starting positions grouped by team, open borders between teammate
 | POST | `/games/{id}/autoplay?turns=N` | admin | Every seat leaves; the world plays N rounds |
 | GET | `/games/{id}/replay` | admin | Full-map replay frames for `viewer/` |
 
+## Replay viewer
+
+Save the admin replay response as `replay.json`, then run `python3 mpserver/viewer/build_viewer.py replay.json game.html`
+from the repository root. Open `game.html` locally. The file includes the full map, orders and strategist reasoning.
+Share it only with people allowed to see the whole game.
+
+The map shows the start of the selected turn. Seat labels show who handled the preceding round.
+New frames include resolved orders even without a written explanation and omit private note orders.
+Older recordings may only say that a seat went offline. New exports include the last saved turn so
+the viewer can flag gaps even at the end of the recording. It shows
+only the timing categories measured by that version of the server.
+
+Run `node --test mpserver/viewer/viewer.test.js` to check playback and timing calculations against
+both the current format and the original recording in `mpserver/viewer/replay.html`.
+
 ## Agents (not part of the MVP)
 
 `agents/strategist.py` and `agents/mcp_server.py` still work against this API (they need `MP_ADMIN_TOKEN`
