@@ -188,6 +188,106 @@ class RoundTest {
         assertTrue(round.intentResults["America"]!!.single().accepted)
     }
 
+    @Test fun restartHonorsTheCommitEvenIfOnlyTheOtherSeatReturns() {
+        val host = newHost()
+        host.touch("America")
+        host.touch("Germany")
+        assertFalse(host.commit(CommitRequest("America", delegateRest = false)).sealed)
+
+        val restored = GameHost.restore(File(dataDir, "t"))!!
+        restored.touch("Germany")
+        val round = restored.commit(CommitRequest("Germany")).round!!
+        assertEquals("PLAN", round.seatModes["America"])
+        assertTrue(restored.civ("America")!!.cities.isEmpty())
+
+        // The commitment covers only this round. Germany need not wait for America.
+        val next = restored.commit(CommitRequest("Germany")).round!!
+        assertEquals("AI", next.seatModes["America"])
+    }
+
+    @Test fun restartDuringSaveRetriesKeepsResultsForTheDurableTurn() {
+        val host = newHost()
+        host.touch("America")
+        host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "saved"))))
+        host.commit(CommitRequest("America"))
+        host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "pending"))))
+        val dir = File(dataDir, "t")
+        val blocked = File(dir, "save.txt.tmp")
+        assertTrue(blocked.mkdir())
+        assertThrows(java.io.IOException::class.java) { host.commit(CommitRequest("America")) }
+        assertThrows(java.io.IOException::class.java) { host.tick() }
+
+        val restored = GameHost.restore(dir)!!
+        val view = restored.view("America")
+        assertEquals(1, view.turn)
+        assertTrue(view.committed)
+        assertEquals("saved", view.lastOrders.single().intent.text)
+        assertEquals("pending", view.plan.single().text)
+        assertTrue(blocked.delete())
+        restored.touch("America")
+        assertNotNull(restored.tick())
+        val next = GameHost.restore(dir)!!.view("America")
+        assertEquals(2, next.turn)
+        assertEquals("pending", next.lastOrders.single().intent.text)
+    }
+
+    @Test fun retryingASaveNeverPlaysTheSameCommitTwice() {
+        val host = newHost()
+        host.touch("America")
+        host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "once"))))
+        val dir = File(dataDir, "t")
+        val blocked = File(dir, "save.txt.tmp")
+        assertTrue(blocked.mkdir())
+        assertThrows(java.io.IOException::class.java) { host.commit(CommitRequest("America")) }
+        repeat(2) { assertThrows(java.io.IOException::class.java) { host.tick() } }
+        assertEquals(1, host.game.turns)
+        assertEquals(0, host.summary().turn)
+        assertNull(host.deadline())
+        assertThrows(java.io.IOException::class.java) { host.view("America") }
+        assertThrows(java.io.IOException::class.java) { host.submitIntents(IntentBatch("Germany", emptyList())) }
+        assertThrows(java.io.IOException::class.java) { host.commit(CommitRequest("Germany")) }
+        assertThrows(java.io.IOException::class.java) { host.autoplay(1) }
+        assertThrows(java.io.IOException::class.java) { host.assignSeat("England") }
+
+        assertTrue(blocked.delete())
+        host.leave("America") // retry must still finish with nobody connected
+        assertEquals(1, host.turn.value)
+        assertEquals("once", host.view("America").lastOrders.single().intent.text)
+        val again = GameHost.restore(dir)!!
+        assertEquals(listOf(0, 1), again.replay().frames.map { it.turn })
+        assertEquals(1, again.game.turns)
+        again.touch("Germany")
+        assertTrue(again.commit(CommitRequest("Germany", expectedTurn = 1)).sealed)
+        assertTrue(again.view("America").lastOrders.isEmpty())
+    }
+
+    @Test fun replayWriteFailureCannotRepeatACommittedPlan() {
+        val host = newHost()
+        host.touch("America")
+        val dir = File(dataDir, "t")
+        val frames = File(dir, "frames.jsonl")
+        val original = File(dir, "original")
+        assertTrue(frames.renameTo(original))
+        assertTrue(frames.mkdir()) // even a privileged test runner cannot append to a directory
+        host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "once"))))
+        assertTrue(host.commit(CommitRequest("America")).sealed)
+        assertEquals(1, host.turn.value)
+        val view = host.view("America")
+        assertTrue(view.plan.isEmpty())
+        assertFalse(view.committed)
+        assertEquals("once", view.lastOrders.single().intent.text)
+        assertEquals(listOf(0, 1), host.replay().frames.map { it.turn })
+
+        assertTrue(frames.delete())
+        assertTrue(original.renameTo(frames))
+        frames.appendText("{") // model an interrupted write before the next good frame
+        assertTrue(host.commit(CommitRequest("America", expectedTurn = 1)).sealed)
+        val restored = GameHost.restore(dir)!!
+        assertEquals(2, restored.game.turns)
+        assertTrue(restored.view("America").lastOrders.isEmpty())
+        assertEquals(listOf(0, 2), restored.replay().frames.map { it.turn })
+    }
+
     @Test fun restartKeepsAcknowledgedPlansAndCommits() {
         val host = newHost()
         host.touch("America"); host.touch("Germany")
@@ -199,8 +299,8 @@ class RoundTest {
         assertEquals(0, restored.game.turns)
         restored.touch("America"); restored.touch("Germany")
         assertTrue(restored.summary().seats.first { it.civ == "America" }.committed)
-        val round = restored.commit(CommitRequest("Germany")).round!!
-        assertTrue(round.intentResults["America"]!!.single().accepted)
+        assertTrue(restored.commit(CommitRequest("Germany")).sealed)
+        assertTrue("- research: done" in restored.brief("America"))
         assertEquals(1, restored.game.turns)
     }
 

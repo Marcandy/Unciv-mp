@@ -33,7 +33,8 @@ current plan is `Unciv-Multiplayer-Architecture-v3.md`). Detailed module docs: `
 - `src/.../GameStore.kt`: `meta.json`, atomic `save.txt` per round, fsynced `plans.jsonl`; restore.
 - `src/.../MaskedView.kt`: per-civ view built on upstream `com.unciv.view` (GameView/TileView). Unexplored
   tiles are omitted. Also `brief()`: narrated text for LLM seats.
-- `src/.../IntentValidator.kt`: research, build, note (diplomacy intents rejected: fixed teams).
+- `src/.../IntentValidator.kt`: research, build, buy, policy, note (diplomacy intents rejected: fixed teams).
+- `src/.../UnitOrders.kt`: move, attack, foundCity, upgrade, hold, on upstream's View layer.
 - `test/.../RoundTest.kt`: 2v2 round rules (`./gradlew :mpserver:test`).
 - `agents/strategist.py`: plays a seat. `--policy claude` (needs `ANTHROPIC_API_KEY`) or `persona`.
 - `agents/mcp_server.py`: MCP server for one seat (tools: get_brief, get_view, submit_intents, end_turn).
@@ -66,7 +67,7 @@ dir for CLI runs (init script setting `layout.buildDirectory`) or disable `java.
   cities, personality scales siege commitment (Aggressive) and help radius (Loyal).
 - `useAStarPathfinding` must stay false: the experimental A* never reaches enemy city tiles, so the AI
   found no siege targets (0 captures). Upstream bug worth reporting.
-- Pushed to remote `fork` = `marcandy/unciv-mp` (public fork of Unciv), branch `mpserver-mvp`. `origin` is upstream: never push there.
+- Push only to the public fork `Marcandy/Unciv-mp`. Verify the remote URL first because remote names vary by checkout.
 - `mpserver/build/` is tracked in git from earlier commits; now gitignored, still needs `git rm -r --cached mpserver/build`.
 
 ## Status addendum (25 Oct 2026, night)

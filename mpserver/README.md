@@ -12,8 +12,8 @@ New module only: outside `mpserver/` the fork changes `settings.gradle.kts` and 
 ./gradlew :mpserver:test                                  # round rules: teams, sealing, offline, timeout, restart
 ```
 
-Set `MP_ADMIN_TOKEN` to fix the admin token. One process hosts one game; it restores the latest game
-from `mpserver/data/games/` on boot.
+Set `MP_ADMIN_TOKEN` to fix the admin token. One process hosts one game at a time: when it is won, or closed by
+the host, the next can be created. On boot it restores the latest game that was not closed from `mpserver/data/games/`.
 
 ## Round model: Plan & Commit with a turn timer
 
@@ -27,9 +27,41 @@ from `mpserver/data/games/` on boot.
    every civ gets `startTurn()`. Per seat:
    - committed: its plan; with `delegateRest` (default) the AI also handles units and empty queues, without diplomacy or spending (`PLAN+AI`), otherwise nothing else moves (`PLAN`)
    - present but late: whatever it planned, then the same AI stewardship (`PLAN+AI`)
-   - OFFLINE (no authenticated request for 120 s, or it left): played fully by the AI (`AI`)
+   - OFFLINE (no authenticated request for 120 s, or it left): full AI if uncommitted (`AI`). A commit still
+     controls that round after disconnect or restart, even if another player returns first.
 4. **Persist.** The new save replaces `save.txt` atomically, then `plans.jsonl` is cleared. A crash at any
    point restarts from the last round boundary with every acknowledged plan re-applied.
+   If the separate replay file cannot be written, the server logs the error and continues play.
+   The frame remains available in memory until restart, after which the replay may have a gap.
+   If writing the result or game save fails, the server retries the same resolved round every second.
+   The summary stays on the last saved turn without a deadline. Views and new orders return HTTP 503
+   until the save succeeds. Refresh before retrying a commit because it may already have been recorded.
+
+### Intents
+
+| Type | Fields | |
+|---|---|---|
+| `research` | `tech` | Several in one batch are researched in the order listed |
+| `build` | `city`, `item` | Several in one batch are built in the order listed, ahead of the old queue |
+| `buy` | `city`, `item` | Pays gold; prices are in the view's `buyOptions` |
+| `policy` | `policy` | Pays culture; see `me.adoptablePolicies` |
+| `move` | `unit`, `x`, `y` | A longer move continues in later rounds until it arrives, gets a new order or meets an enemy |
+| `attack` | `unit`, `x`, `y` | Moves into range first if needed; see `units[].attackTargets` |
+| `foundCity` | `unit` | Where the settler stands |
+| `upgrade` | `unit` | Pays gold, in own territory; see `units[].upgradeTo` and `upgradeCost` |
+| `hold` | `unit` | Stay put this round (military units fortify) |
+| `note` | `text` | |
+
+A later batch in the same round is a newer decision: its builds go in front and its research replaces the rest.
+Buying a queued item removes its first entry. The remaining builds in that batch still go ahead of older orders.
+Until it commits, a seat can start over with `"replace": true` in the batch (no intents = empty plan). The view shows the
+open round's `plan` and `committed`, so a reopened client can pick up where it was.
+The seat's `me.researchQueue` and `cities[].buildQueue` list the current item first, followed by
+the rest in order. These queues reflect resolved rounds. Pending orders stay in `plan` until resolution.
+Teammates see each other's open orders in `teamPlans`, except notes.
+With `delegateRest`, the AI leaves units alone that had an order this round, keeps builds the player set, and spends
+no gold (it picks builds only in cities the player left to it). Results are private: each seat reads
+its own in the view's `lastOrders` (also in the brief).
 
 ## Teams
 
@@ -56,7 +88,7 @@ shared vision, starting positions grouped by team, open borders between teammate
 | **Server runs the real `core` module headless** | One rules engine and one AI for server, Android and iOS. |
 | **Plan & Commit, not live simultaneous or sequential** | Round time is the slowest *present* player capped by the timer, never the sum of 16 players. No first-mover race against enemies, and the engine still sees one civ acting at a time. |
 | **Round loop in `RoundEngine`, built on public `TurnManager` calls** | Replaces `GameInfo.nextTurn()` without editing it. |
-| **One game per process** | `UncivGame.Current.gameInfo` is read by engine logic (trade offer text, era filters), so two games in one JVM would read each other's state. A second `POST /games` is refused. |
+| **One game per process** | `UncivGame.Current.gameInfo` is read by engine logic (trade offer text, era filters), so two games in one JVM would read each other's state. A second `POST /games` is refused while a game is running. |
 | **Masked view model** (`MaskedView` on upstream `GameView`/`TileView`) | Used by bots and tests now. The Android/iOS client (Unciv UI) needs a masked `GameInfo` instead: see Next. |
 | **One intent gate** (`IntentValidator`): `check` on submit, re-checked by `apply` at resolution | Earlier civs in the order may have changed the world. Everyone's input is untrusted. |
 | **Canonical settings profile** (`canonicalSettings()`) | Settings that change game logic are game rules on the server, not preferences. |
@@ -72,23 +104,28 @@ shared vision, starting positions grouped by team, open borders between teammate
 | GET | `/games/{id}/view/{civ}` | seat | Masked view model |
 | GET | `/games/{id}/brief/{civ}` | seat | Same view as text |
 | POST | `/games/{id}/intents` | seat | `IntentBatch` → planned / rejected with reasons |
-| POST | `/games/{id}/commit` (alias `/end-turn`) | seat | `CommitRequest{civ, delegateRest}` → `CommitResult`, with the `RoundResult` if this commit sealed the round |
+| POST | `/games/{id}/commit` (alias `/end-turn`) | seat | `CommitRequest{civ, delegateRest}` → `CommitResult`, with the `RoundResult` (own orders only) if this commit sealed the round |
 | POST | `/games/{id}/presence/{civ}?present=false` | seat | Leave: the AI plays the seat from now on |
+| POST | `/games/{id}/seats/{civ}` | admin | New token for a seat (the old one stops working), or hand an AI civ to a late joiner |
+| POST | `/games/{id}/close` | admin | Give up the running game; its files stay, but it is not restored |
 | POST | `/games/{id}/autoplay?turns=N` | admin | Every seat leaves; the world plays N rounds |
 | GET | `/games/{id}/replay` | admin | Full-map replay frames for `viewer/` |
 
 ## Agents (not part of the MVP)
 
 `agents/strategist.py` and `agents/mcp_server.py` still work against this API (they need `MP_ADMIN_TOKEN`
-to create a game). Note that agents running on the server host can read `data/games/*/save.txt`.
+to create a game). The strategist sends the viewed turn with orders and commits. If the timer beats it,
+it drops the stale request and resumes on the current turn. MCP callers should pass the turn from the
+brief or view as `expected_turn` to both `submit_intents` and `end_turn`, then refresh on HTTP 409.
+
+Note that agents running on the server host can read `data/games/*/save.txt`.
 
 ## Next
 
 1. **Client path for Android and iOS** (Unciv app + Unciv4iOS): masked `GameInfo` (v3 Stage-1 masker) with
    `MaskRoundTripTest` and `MaskLeakTest` written first; the client plays the round locally on it and
    sends its actions as intents.
-2. **Unit intents** (move, attack, found city) validated against the viewer's explored/visible tiles
-   (`IntentVisibilityTest`), skipped (never substituted) when stale at resolution.
+2. More unit intents: promotions, worker improvements, pillage, air units.
 3. WebSocket push of round results; push notifications (APNs/FCM).
 4. Team features: shared vision in the masker, team-grouped starts, teammate open borders.
 5. Measure a 16-civ map on a mid-range Android phone (client apply time per round).

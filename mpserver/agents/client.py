@@ -2,11 +2,16 @@
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = os.environ.get("GAME_URL", "http://127.0.0.1:8090")
 # Printed by the server at boot unless MP_ADMIN_TOKEN is set; needed to create games, autoplay and replay.
 ADMIN = os.environ.get("MP_ADMIN_TOKEN")
+
+
+class Conflict(RuntimeError):
+    """HTTP 409. Refresh the game state before deciding whether to retry."""
 
 
 def _req(method, path, body=None, token=None, raw=False, admin=False):
@@ -23,24 +28,26 @@ def _req(method, path, body=None, token=None, raw=False, admin=False):
         with opener.open(req, timeout=600) as r:
             payload = r.read().decode()
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"{method} {path} -> {e.code}: {e.read().decode()[:500]}") from None
+        error = Conflict if e.code == 409 else RuntimeError
+        raise error(f"{method} {path} -> {e.code}: {e.read().decode()[:500]}") from None
     return payload if raw else json.loads(payload)
 
 
 class Seat:
     def __init__(self, game_id, civ, token):
         self.game_id, self.civ, self.token = game_id, civ, token
+        self.civ_path = urllib.parse.quote(civ)  # "The Netherlands"
 
     def brief(self):
-        return _req("GET", f"/games/{self.game_id}/brief/{self.civ}", token=self.token, raw=True)
+        return _req("GET", f"/games/{self.game_id}/brief/{self.civ_path}", token=self.token, raw=True)
 
     def view(self):
-        return _req("GET", f"/games/{self.game_id}/view/{self.civ}", token=self.token)
+        return _req("GET", f"/games/{self.game_id}/view/{self.civ_path}", token=self.token)
 
-    def submit(self, intents, reasoning=None, expected_turn=None):
-        """Plan against expected_turn from the view; a stale snapshot returns HTTP 409."""
+    def submit(self, intents, reasoning=None, expected_turn=None, replace=False):
+        """Plan against expected_turn from the view; a stale snapshot returns HTTP 409. replace drops this round's earlier plan."""
         return _req("POST", f"/games/{self.game_id}/intents",
-                    {"civ": self.civ, "intents": intents, "reasoning": reasoning, "expectedTurn": expected_turn}, token=self.token)
+                    {"civ": self.civ, "intents": intents, "reasoning": reasoning, "expectedTurn": expected_turn, "replace": replace}, token=self.token)
 
     def end_turn(self, delegate_rest=True, expected_turn=None):
         """Commit the viewed expected_turn; `round` is set when this commit seals it."""
@@ -48,15 +55,25 @@ class Seat:
 
     def wait(self, after):
         """Long-poll until the game passes turn `after`; doubles as this seat's heartbeat."""
-        return _req("GET", f"/games/{self.game_id}/wait?after={after}&civ={self.civ}", token=self.token)
+        return _req("GET", f"/games/{self.game_id}/wait?after={after}&civ={self.civ_path}", token=self.token)
 
     def presence(self, present):
-        return _req("POST", f"/games/{self.game_id}/presence/{self.civ}?present={'true' if present else 'false'}",
+        return _req("POST", f"/games/{self.game_id}/presence/{self.civ_path}?present={'true' if present else 'false'}",
                     {}, token=self.token)
 
 
 def create_game(**kw):
     return _req("POST", "/games", kw, admin=True)
+
+
+def assign_seat(game_id, civ):
+    """New token for a seat, or an AI civ for a player who joins late."""
+    return _req("POST", f"/games/{game_id}/seats/{urllib.parse.quote(civ)}", {}, admin=True)
+
+
+def close_game(game_id):
+    """Give up the running game, so the server accepts a new one."""
+    return _req("POST", f"/games/{game_id}/close", {}, admin=True)
 
 
 def autoplay(game_id, turns):

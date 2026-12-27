@@ -16,7 +16,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
-from client import Seat, create_game, autoplay, replay  # noqa: E402
+from client import Conflict, Seat, create_game, autoplay, replay  # noqa: E402
 
 ORDERS_TOOL = {
     "name": "submit_orders",
@@ -138,15 +138,29 @@ def main():
             seat.presence(True)
             turn = seat.view()["turn"]
             continue
-        if turn % args.every == 0:
-            view = seat.view()
-            brief = seat.brief()
-            t0 = time.time()
-            intents, reasoning = policy(brief, view)
-            res = seat.submit(intents, reasoning)
-            ok = sum(1 for r in res["results"] if r["accepted"])
-            print(f"turn {turn}: {reasoning} [{ok}/{len(intents)} accepted, {time.time()-t0:.1f}s]", flush=True)
-        c = seat.end_turn()
+        try:
+            if turn % args.every == 0:
+                view = seat.view()
+                turn = view["turn"]
+                if turn >= args.turns:
+                    break
+                brief = seat.brief()
+                t0 = time.time()
+                intents, reasoning = policy(brief, view)
+                res = seat.submit(intents, reasoning, expected_turn=turn)
+                ok = sum(1 for r in res["results"] if r["accepted"])
+                print(f"turn {turn}: {reasoning} [{ok}/{len(intents)} accepted, {time.time()-t0:.1f}s]", flush=True)
+            c = seat.end_turn(expected_turn=turn)
+        except Conflict:
+            summary = seat.wait(-1)  # immediate summary, even if the game has ended
+            if summary.get("winningTeam"):
+                print("winner:", summary["winningTeam"])
+                break
+            if summary["turn"] <= turn:
+                raise
+            print(f"turn {turn} ended before the request arrived, refreshing", flush=True)
+            turn = summary["turn"]
+            continue
         r = c["round"] or seat.wait(c["turn"])  # the only present seat, so the commit seals the round
         turn = seat.view()["turn"]
         if c["round"]:

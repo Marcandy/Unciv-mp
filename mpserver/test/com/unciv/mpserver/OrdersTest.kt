@@ -1,0 +1,382 @@
+package com.unciv.mpserver
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
+import org.junit.Test
+import java.nio.file.Files
+
+/** What a player's orders do, and what each seat gets to know about them. */
+class OrdersTest {
+    companion object { @BeforeClass @JvmStatic fun boot() = bootEngine() }
+
+    private val dataDir = Files.createTempDirectory("mpserver-orders").toFile()
+    private val teams = linkedMapOf("Allies" to listOf("America", "England"), "Axis" to listOf("Germany", "Japan"))
+
+    private fun newHost(vararg seats: String) = GameHost.create("o", CreateGameRequest(mapSize = "Tiny", cityStates = 2,
+        teams = teams, externalSeats = seats.toList(), seed = 3, warFromTurn = 0, randomLeaders = false), dataDir).also { host -> seats.forEach { host.touch(it) } }
+
+    @Test fun eachSeatLearnsTheFateOfItsOwnOrdersAndNobodyElses() {
+        val host = newHost("America", "Germany")
+        host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "attack from the north"))))
+        host.submitIntents(IntentBatch("Germany", listOf(Intent("note", text = "hold the line"))))
+        assertFalse(host.commit(CommitRequest("America")).sealed)
+        val germanReply = host.commit(CommitRequest("Germany"))
+
+        assertEquals(setOf("Germany"), germanReply.round!!.intentResults.keys)
+        assertTrue("hold the line" in germanReply.toString())
+        assertFalse("attack from the north" in germanReply.toString())
+        // America committed first, so its reply came before the round: the brief has to tell it
+        assertTrue("Your orders last round" in host.brief("America"))
+        assertFalse("Your orders last round" in host.brief("England"))
+        assertFalse("attack from the north" in host.view("Germany").toString())
+    }
+
+    /** America with a city whose queue holds only what the test puts there. */
+    private fun hostWithCity(vararg queue: String): GameHost {
+        val host = newHost("America")
+        host.autoplay(1)
+        host.touch("America")
+        val constructions = host.civ("America")!!.cities.single().cityConstructions
+        while (!constructions.isQueueEmptyOrIdle()) constructions.removeFromQueue(0, false)
+        queue.forEach { constructions.addToQueue(it) }
+        return host
+    }
+
+    private fun build(host: GameHost, vararg items: String) = host.civ("America")!!.cities.single().name.let { city ->
+        host.submitIntents(IntentBatch("America", items.map { Intent("build", city = city, item = it) })).results
+    }
+
+    /** Queue right after the plan ran, before end of turn completes or changes anything: the city makes too little for that in one turn. */
+    private fun queueAfterRound(host: GameHost): List<String> {
+        host.commit(CommitRequest("America", delegateRest = false))
+        return host.civ("America")!!.cities.single().cityConstructions.constructionQueue
+    }
+
+    @Test fun buildsRunInTheOrderListedAheadOfTheOldQueue() {
+        val host = hostWithCity("Worker")
+        assertTrue(build(host, "Monument", "Scout", "Warrior").all { it.accepted })
+        assertEquals(listOf("Monument", "Scout", "Warrior", "Worker"), queueAfterRound(host))
+    }
+
+    private fun mixedQueueAfterBuying(item: String): List<String> {
+        val host = hostWithCity("Monument", "Worker")
+        val america = host.civ("America")!!
+        america.addGold(1000)
+        val city = america.cities.single().name
+        host.submitIntents(IntentBatch("America", listOf(
+            Intent("build", city = city, item = "Scout"),
+            Intent("buy", city = city, item = item),
+            Intent("build", city = city, item = "Warrior"),
+        )))
+        val queue = queueAfterRound(host)
+        val results = host.view("America").lastOrders
+        assertEquals(3, results.size)
+        assertTrue(results.toString(), results.all { it.accepted })
+        return queue
+    }
+
+    @Test fun buyingANewBuildFreesItsSlotForTheNextBuild() {
+        assertEquals(listOf("Warrior", "Monument", "Worker"), mixedQueueAfterBuying("Scout"))
+    }
+
+    @Test fun buyingAnOldBuildKeepsTheNewBuildsInOrder() {
+        assertEquals(listOf("Scout", "Warrior", "Worker"), mixedQueueAfterBuying("Monument"))
+    }
+
+    @Test fun aQueuedBuildingCanBeMovedToTheFront() {
+        val host = hostWithCity("Worker", "Monument")
+        assertTrue(build(host, "Monument").single().accepted)
+        assertEquals(listOf("Monument", "Worker"), queueAfterRound(host))
+    }
+
+    @Test fun queuesRemainVisibleToTheirOwnerAfterResultsExpireAndTheServerRestarts() {
+        val host = hostWithCity("Warrior")
+        build(host, "Worker", "Scout")
+        host.submitIntents(IntentBatch("America", listOf(Intent("research", tech = "Mining"), Intent("research", tech = "Archery"))))
+        repeat(2) { host.commit(CommitRequest("America", delegateRest = false)) }
+        val again = restored()
+        val view = again.view("America")
+        assertTrue(view.lastOrders.isEmpty())
+        assertEquals("Worker", view.cities.single().producing)
+        assertEquals("Mining", view.me.researching)
+        val wire = Json.encodeToString(CivViewDto.serializer(), view)
+        assertTrue("missing production queue", """"buildQueue":["Worker","Scout","Warrior"]""" in wire)
+        assertTrue("missing research queue", """"researchQueue":["Mining","Archery"]""" in wire)
+        val brief = again.brief("America")
+        assertTrue("then Scout, Warrior" in brief)
+        assertTrue("then Archery" in brief)
+        assertFalse("then Scout, Warrior" in again.brief("Germany"))
+        assertFalse("then Archery" in again.brief("Germany"))
+    }
+
+    @Test fun researchRunsInTheOrderListed() {
+        val host = hostWithCity("Worker")
+        host.submitIntents(IntentBatch("America", listOf(Intent("research", tech = "Mining"), Intent("research", tech = "Archery"))))
+        queueAfterRound(host)
+        assertEquals(listOf("Mining", "Archery"), host.civ("America")!!.tech.techsToResearch.toList())
+    }
+
+    /** Control: a later batch is a change of mind, and ordering a unit twice means two units. */
+    @Test fun aLaterBatchGoesFirstAndUnitsCanRepeat() {
+        val host = hostWithCity("Scout")
+        build(host, "Worker")
+        build(host, "Warrior")
+        host.submitIntents(IntentBatch("America", listOf(Intent("research", tech = "Mining"))))
+        host.submitIntents(IntentBatch("America", listOf(Intent("research", tech = "Archery"))))
+        build(host, "Scout")
+        assertEquals(listOf("Scout", "Warrior", "Worker", "Scout"), queueAfterRound(host))
+        assertEquals(listOf("Archery"), host.civ("America")!!.tech.techsToResearch.toList())
+    }
+
+    // ---- Units. Orders go in as JSON, as a client sends them. ----
+
+    private fun order(host: GameHost, civ: String, intent: String): IntentResult =
+        host.submitIntents(Json.decodeFromString(IntentBatch.serializer(), """{"civ":"$civ","intents":[$intent]}""")).results.single()
+
+    private val Json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    private fun warrior(host: GameHost) = host.civ("America")!!.units.getCivUnits().first { it.name == "Warrior" }
+
+    @Test fun aPlayerCanFoundTheFirstCityWithoutAiHelp() {
+        val host = newHost("America")
+        val america = host.civ("America")!!
+        val settler = america.units.getCivUnits().first { it.name == "Settler" }
+        val spot = settler.getTile()
+        order(host, "America", """{"type":"foundCity","unit":${settler.id}}""")
+        host.commit(CommitRequest("America", delegateRest = false))
+        assertEquals(listOf(spot), america.cities.map { it.getCenterTile() })
+    }
+
+    @Test fun aMovedUnitStaysWhereThePlayerSentItWhenTheAiHandlesTheRest() {
+        val host = newHost("America")
+        val warrior = warrior(host)
+        val target = warrior.movement.getReachableTilesInCurrentTurn().filter { warrior.movement.canMoveTo(it) }.last()
+        assertTrue(target != warrior.getTile())
+        order(host, "America", """{"type":"move","unit":${warrior.id},"x":${target.position.x},"y":${target.position.y}}""")
+        host.commit(CommitRequest("America"))
+        assertEquals(target, warrior.getTile())
+    }
+
+    @Test fun aLongMoveContinuesInLaterRoundsWithoutNewOrders() {
+        val host = newHost("America")
+        val warrior = warrior(host)
+        val target = warrior.getTile().getTilesInDistance(6)
+            .filter { it.aerialDistanceTo(warrior.getTile()) >= 3 && warrior.movement.canMoveTo(it) && warrior.movement.canReach(it) }.first()
+        order(host, "America", """{"type":"move","unit":${warrior.id},"x":${target.position.x},"y":${target.position.y}}""")
+        host.commit(CommitRequest("America"))
+        assertTrue(warrior.getTile() != target)
+        repeat(8) { if (warrior.getTile() != target) host.commit(CommitRequest("America")) }
+        assertEquals(target, warrior.getTile())
+    }
+
+    @Test fun aUnitCanAttackAnEnemyItSees() {
+        val host = newHost("America")
+        val warrior = warrior(host)
+        val germany = host.civ("Germany")!!
+        val enemy = host.game.tileMap.placeUnitNearTile(warrior.getTile().position, host.game.ruleset.units["Warrior"]!!, germany)!!
+        host.civ("America")!!.cache.updateViewableTiles()
+        val at = enemy.getTile().position
+        val planned = order(host, "America", """{"type":"attack","unit":${warrior.id},"x":${at.x},"y":${at.y}}""")
+        assertTrue(planned.reason, planned.accepted)
+        val result = host.commit(CommitRequest("America", delegateRest = false)).round!!.intentResults["America"]!!.single()
+        // Germany may act first and move away or attack; the seed makes that fixed
+        assertTrue(result.reason, result.accepted && "dealt" in result.reason)
+        assertTrue(enemy.isDestroyed || enemy.health < 100)
+    }
+
+    /** Control: orders to someone else's unit, off the map or at an empty tile are refused, and say nothing about foreign units. */
+    @Test fun impossibleUnitOrdersAreRefused() {
+        val host = newHost("America")
+        val foreign = host.civ("Germany")!!.units.getCivUnits().first()
+        val mine = warrior(host)
+        val refused = listOf("""{"type":"hold","unit":${foreign.id}}""", """{"type":"hold","unit":999999}""",
+            """{"type":"move","unit":${mine.id},"x":9999,"y":9999}""", """{"type":"move","unit":${mine.id}}""",
+            """{"type":"foundCity","unit":${mine.id}}""",
+            """{"type":"attack","unit":${mine.id},"x":${mine.getTile().position.x},"y":${mine.getTile().position.y}}""")
+            .map { order(host, "America", it) }
+        assertTrue(refused.none { it.accepted })
+        assertEquals(refused[0].reason.replace("${foreign.id}", "ID"), refused[1].reason.replace("999999", "ID"))
+    }
+
+    // ---- Culture and gold ----
+
+    @Test fun aPlayerCanSpendCultureOnAPolicyAndGoldOnABuilding() {
+        val host = hostWithCity("Worker")
+        val america = host.civ("America")!!
+        val city = america.cities.single()
+        america.addGold(1000 - america.gold)
+        america.policies.storedCulture = america.policies.getCultureNeededForNextPolicy()
+        order(host, "America", """{"type":"policy","policy":"Tradition"}""")
+        order(host, "America", """{"type":"buy","city":"${city.name}","item":"Monument"}""")
+        host.commit(CommitRequest("America", delegateRest = false))
+        assertTrue(america.policies.isAdopted("Tradition"))
+        assertTrue(city.cityConstructions.isBuilt("Monument"))
+        assertTrue("gold ${america.gold}", america.gold < 1000)
+        assertTrue(america.policies.storedCulture < 10)
+    }
+
+    /** Control: what the treasury cannot pay is refused, also when an earlier order of the same plan spent the money. */
+    @Test fun nobodySpendsWhatTheyDoNotHave() {
+        val host = hostWithCity("Worker")
+        val america = host.civ("America")!!
+        val city = america.cities.single().name
+        america.addGold(-america.gold)
+        america.policies.storedCulture = 0
+        assertFalse(order(host, "America", """{"type":"buy","city":"$city","item":"Monument"}""").accepted)
+        assertFalse(order(host, "America", """{"type":"policy","policy":"Tradition"}""").accepted)
+        assertFalse(order(host, "America", """{"type":"buy","city":"Berlin","item":"Monument"}""").accepted)
+
+        val price = america.cities.single().let { host.game.ruleset.buildings["Monument"]!!.getStatBuyCost(it, com.unciv.models.stats.Stat.Gold)!! }
+        america.addGold(price + 5)
+        order(host, "America", """{"type":"buy","city":"$city","item":"Monument"}""")
+        order(host, "America", """{"type":"buy","city":"$city","item":"Warrior"}""")
+        host.commit(CommitRequest("America", delegateRest = false))
+        assertTrue("gold ${america.gold}", america.gold >= 0)
+        assertEquals(1, america.units.getCivUnits().count { it.name == "Warrior" })
+    }
+
+    // ---- What AI help may and may not do ----
+
+    private fun surroundWithEnemies(host: GameHost) {
+        val germany = host.civ("Germany")!!
+        val at = host.civ("America")!!.cities.single().getCenterTile().position
+        repeat(5) { host.game.tileMap.placeUnitNearTile(at, host.game.ruleset.units["Swordsman"]!!, germany) }
+        host.civ("America")!!.cache.updateViewableTiles()
+    }
+
+    @Test fun aiHelpKeepsThePlayersBuildInAThreatenedCity() {
+        val host = hostWithCity("Worker")
+        surroundWithEnemies(host)
+        build(host, "Monument")
+        host.commit(CommitRequest("America"))
+        assertEquals("Monument", host.civ("America")!!.cities.single().cityConstructions.currentConstructionName())
+    }
+
+    /** Control: a threatened city whose player ordered nothing still gets defenders from the AI. */
+    @Test fun aiHelpStillDefendsACityThePlayerLeftToIt() {
+        val host = hostWithCity("Worker")
+        val constructions = host.civ("America")!!.cities.single().cityConstructions
+        constructions.currentConstructionIsUserSet = false
+        surroundWithEnemies(host)
+        host.commit(CommitRequest("America"))
+        assertTrue(constructions.constructionQueue.toString(),
+            host.game.ruleset.units[constructions.currentConstructionName()]?.isMilitary == true)
+    }
+
+    /** America with an Archer in its city, the techs for Composite Bowmen, and 1000 gold. */
+    private fun hostWithUpgradableArcher(): GameHost {
+        val host = hostWithCity("Worker")
+        val america = host.civ("America")!!
+        america.units.getCivUnits().filter { it.isMilitary() }.toList().forEach { it.destroy() }
+        host.game.tileMap.placeUnitNearTile(america.cities.single().getCenterTile().position, host.game.ruleset.units["Archer"]!!, america)
+        for (tech in listOf("Archery", "Mining", "Masonry", "The Wheel", "Mathematics", "Construction"))
+            if (!america.tech.isResearched(tech)) america.tech.addTechnology(tech)
+        america.addGold(1000 - america.gold)
+        return host
+    }
+
+    private fun armyOf(host: GameHost) = host.civ("America")!!.units.getCivUnits().filter { it.isMilitary() }.map { it.name }.toList()
+
+    @Test fun aiHelpDoesNotSpendThePlayersGold() {
+        val host = hostWithUpgradableArcher()
+        host.commit(CommitRequest("America"))
+        assertTrue("gold ${host.civ("America")!!.gold}, army ${armyOf(host)}", host.civ("America")!!.gold >= 990)
+    }
+
+    @Test fun aPlayerCanUpgradeAUnit() {
+        val host = hostWithUpgradableArcher()
+        val archer = host.civ("America")!!.units.getCivUnits().first { it.name == "Archer" }
+        order(host, "America", """{"type":"upgrade","unit":${archer.id}}""")
+        host.commit(CommitRequest("America", delegateRest = false))
+        assertEquals(listOf("Composite Bowman"), armyOf(host))
+        assertTrue(host.civ("America")!!.gold < 1000)
+    }
+
+    // ---- The open plan ----
+
+    private fun submitJson(host: GameHost, json: String) = host.submitIntents(Json.decodeFromString(IntentBatch.serializer(), json))
+
+    private fun restored() = GameHost.restore(java.io.File(dataDir, "o"))!!
+
+    @Test fun aReopenedClientSeesItsPlanAndNobodyElseDoes() {
+        val host = newHost("America", "Germany")
+        submitJson(host, """{"civ":"America","intents":[{"type":"research","tech":"Mining"}]}""")
+        for (h in listOf(host, restored())) {
+            assertTrue("research Mining" in h.brief("America"))
+            assertFalse("research Mining" in h.brief("Germany"))
+        }
+    }
+
+    @Test fun aPlayerCanReplaceThePlanBeforeCommittingAlsoAcrossARestart() {
+        val host = newHost("America")
+        submitJson(host, """{"civ":"America","intents":[{"type":"research","tech":"Mining"},{"type":"note","text":"old"}]}""")
+        submitJson(host, """{"civ":"America","replace":true,"intents":[{"type":"note","text":"new"}]}""")
+        val again = restored()
+        again.touch("America")
+        val results = again.commit(CommitRequest("America", delegateRest = false)).round!!.intentResults["America"]!!
+        assertEquals(listOf("new"), results.map { it.intent.text })
+        assertTrue(again.civ("America")!!.tech.techsToResearch.isEmpty())
+    }
+
+    /** Control: without replace, batches still add up, and a committed plan is final. */
+    @Test fun plansAddUpUnlessReplacedAndACommittedPlanIsFinal() {
+        val host = newHost("America", "Germany")
+        submitJson(host, """{"civ":"America","intents":[{"type":"note","text":"one"}]}""")
+        submitJson(host, """{"civ":"America","intents":[{"type":"note","text":"two"}]}""")
+        host.commit(CommitRequest("America"))
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { submitJson(host, """{"civ":"America","replace":true,"intents":[]}""") }
+        host.commit(CommitRequest("Germany"))
+        assertTrue(host.brief("America").let { "- note: done" in it })
+        assertEquals(2, Regex("- note: done").findAll(host.brief("America")).count())
+    }
+
+    // ---- Restart ----
+
+    @Test fun aRestartKeepsTheLastResultsAndTheReplay() {
+        val host = newHost("America")
+        submitJson(host, """{"civ":"America","intents":[{"type":"research","tech":"Mining"}]}""")
+        host.commit(CommitRequest("America"))
+        host.autoplay(2)
+        host.touch("America")
+        submitJson(host, """{"civ":"America","intents":[{"type":"note","text":"last"}]}""")
+        host.commit(CommitRequest("America"))
+        val again = restored()
+        assertEquals(host.brief("America"), again.brief("America"))
+        assertEquals(host.view("America").tiles.count { it.visible }, again.view("America").tiles.count { it.visible })
+        assertTrue("- note: done" in again.brief("America"))
+        assertEquals(listOf(0, 1, 2, 3, 4), again.replay().frames.map { it.turn })
+        again.autoplay(1)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), restored().replay().frames.map { it.turn })
+    }
+
+    /** Control: a damaged or outdated history never keeps a game from coming back, and never shows the wrong round. */
+    @Test fun aDamagedHistoryDoesNotBlockTheRestart() {
+        val host = newHost("America")
+        submitJson(host, """{"civ":"America","intents":[{"type":"note","text":"old"}]}""")
+        host.commit(CommitRequest("America"))
+        val files = java.io.File(dataDir, "o")
+        val oldResult = java.io.File(files, "result.json").takeIf { it.exists() }?.readText()
+        host.autoplay(1)
+        java.io.File(files, "frames.jsonl").appendText("{\"turn\":3,\"own")
+        oldResult?.let { java.io.File(files, "result.json").writeText(it) }
+        val again = restored()
+        assertEquals(2, again.game.turns)
+        assertFalse("Your orders last round" in again.brief("America"))
+        again.autoplay(1)
+        java.io.File(files, "result.json").writeText("not json")
+        assertEquals(3, restored().game.turns)
+    }
+
+    // ---- Team ----
+
+    @Test fun teammatesSeeEachOthersPlansAndTheEnemyDoesNot() {
+        val host = newHost("America", "England", "Germany")
+        submitJson(host, """{"civ":"America","intents":[{"type":"research","tech":"Mining"},{"type":"note","text":"my secret"}]}""")
+        assertTrue("research Mining" in host.brief("England"))
+        assertFalse("my secret" in host.view("England").toString())
+        assertFalse("research Mining" in host.brief("Germany"))
+        assertFalse("Mining" in host.view("Germany").copy(researchable = emptyList()).toString())
+    }
+}
