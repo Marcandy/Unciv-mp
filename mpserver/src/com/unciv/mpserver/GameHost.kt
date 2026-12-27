@@ -423,9 +423,14 @@ class GameHost private constructor(
             units = civOrder.flatMap { c -> c.units.getCivUnits().map { UnitMarker(it.getTile().position.x, it.getTile().position.y, index[c.civName]!!, it.isMilitary()) } },
             scores = civOrder.filter { it.isMajorCiv() }.associate { it.civName to it.getStatForRanking(RankingType.Score) },
             timings = timings,
-            agentDecisions = reasoning.map { (civ, why) -> AgentDecision(civ, why, lastResult?.intentResults?.get(civ).orEmpty()) },
+            agentDecisions = seats.keys.mapNotNull { civ ->
+                val orders = lastResult?.intentResults?.get(civ).orEmpty().filterNot { it.intent.type == "note" }
+                val why = reasoning[civ]?.takeIf { it.isNotBlank() }
+                if (orders.isEmpty() && why == null) null else AgentDecision(civ, why, orders)
+            },
             events = events.flatMap { (civ, list) -> list.map { "$civ: $it" } }.take(30),
             offline = modes.values.any { it == "AI" },
+            seatModes = seats.keys.associateWith { modes[it] },
         )
         frames += frame
         store.appendFrame(frame)

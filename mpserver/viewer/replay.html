@@ -1,4 +1,4 @@
-<title>Unciv Agent Seat Replay</title>
+<title>Unciv multiplayer replay</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Literata:opsz,wght@7..72,600&display=swap">
 <style>
@@ -60,8 +60,8 @@ svg text { fill: var(--muted); font: 11px var(--mono); }
   <header>
     <div>
       <div class="tag" id="meta"></div>
-      <h1>Agent seat on the real Unciv engine</h1>
-      <p class="sub">One civ is played by an outside strategist through the server's intent API. It sees only its own masked view; Unciv's AI moves its units and plays everyone else. When the seat goes offline, the world keeps playing.</p>
+      <h1>Unciv multiplayer replay</h1>
+      <p class="sub">Each map shows the start of a turn. The log shows orders from completed turns. A seat can follow its plan, delegate remaining moves to the AI, or go offline for full AI coverage.</p>
     </div>
   </header>
 
@@ -83,7 +83,7 @@ svg text { fill: var(--muted); font: 11px var(--mono); }
         <div class="scores" id="scores"></div>
       </section>
       <section class="panel">
-        <h2>Strategist dispatches</h2>
+        <h2>Seat orders and AI coverage</h2>
         <div class="log" id="log"></div>
       </section>
     </div>
@@ -103,7 +103,12 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 const frames = DATA.frames, civs = DATA.civs, seats = new Set(DATA.externalSeats);
 const tiles = DATA.tiles;
 
-$("meta").textContent = `Game ${DATA.gameId} \u00b7 ${DATA.mapSize} map \u00b7 ${frames.length - 1} turns \u00b7 strategist: ${DATA.policy || "agent"}`;
+const lastTurn = frames.at(-1)?.turn;
+const missing = lastTurn == null ? 0 : lastTurn + 1 - frames.length;
+const history = lastTurn == null ? "No replay frames available" :
+  `${lastTurn} turn${lastTurn === 1 ? "" : "s"}` +
+  (missing ? ` · ${missing} missing frame${missing === 1 ? "" : "s"}` : "");
+$("meta").textContent = `Game ${DATA.gameId} · ${DATA.mapSize} map · ${history}` + (DATA.policy ? ` · strategist: ${DATA.policy}` : "");
 
 // Unciv hex coords -> world: x along 10 o'clock, y along 2 o'clock (HexMath.hex2WorldCoords)
 const S3 = Math.sqrt(3);
@@ -162,14 +167,19 @@ function draw(f) {
     ctx.strokeText(`${c.name} ${c.pop}`, x + r * 0.7, y + 4); ctx.fillText(`${c.name} ${c.pop}`, x + r * 0.7, y + 4);
   });
   $("turnLabel").textContent = `Turn ${fr.turn}`;
-  drawScores(fr); drawLog(f);
+  drawScores(fr); drawLegend(fr); drawLog(f);
+}
+function hasSeat(fr, name) {
+  return fr.seatModes == null ? seats.has(name) : Object.hasOwn(fr.seatModes, name);
 }
 function drawScores(fr) {
   const entries = Object.entries(fr.scores).sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...entries.map(e => e[1]));
   $("scores").innerHTML = entries.map(([n, s]) => {
     const c = civs.find(c => c.civ === n);
-    return `<span>${n}${seats.has(n) ? '<span class="seat">agent</span>' : ""}</span>
+    const mode = fr.seatModes?.[n];
+    const label = mode === "PLAN+AI" ? "plan + AI" : mode === "PLAN" ? "plan" : mode === "AI" ? "AI" : "seat";
+    return `<span>${esc(n)}${hasSeat(fr, n) ? `<span class="seat">${label}</span>` : ""}</span>
       <div class="bar" style="width:${(s / max * 100).toFixed(1)}%;background:${c.outer}"></div>
       <span class="num">${s}</span>`;
   }).join("");
@@ -179,51 +189,71 @@ function drawLog(f) {
   const items = [];
   for (let i = 0; i <= f; i++) {
     const fr = frames[i];
-    fr.agentDecisions.forEach(d => items.push({ turn: frames[Math.max(0, i - 1)].turn, d, now: i === f }));
-    if (fr.offline) items.push({ turn: fr.turn, offline: true, now: i === f });
+    const turn = Math.max(0, fr.turn - 1);
+    fr.agentDecisions.forEach(d => items.push({ turn, d, now: i === f }));
+    if (fr.seatModes != null) {
+      for (const [name, mode] of Object.entries(fr.seatModes)) {
+        if (mode === "AI") items.push({ turn, offline: name });
+      }
+    } else if (fr.offline) items.push({ turn, offline: "seat" });
   }
   $("log").innerHTML = items.reverse().slice(0, 40).map(it => it.offline
-    ? `<div class="offline">Turn ${it.turn}: seat offline, Unciv AI played it</div>`
+    ? `<div class="offline">Turn ${it.turn}: ${esc(it.offline)} offline, Unciv AI played it</div>`
     : `<div class="dispatch${it.now ? " now" : ""}"><div class="t">Turn ${it.turn} &middot; ${esc(it.d.civ)}</div>
-      <div>${esc(it.d.reasoning)}</div>
+      ${it.d.reasoning ? `<div>${esc(it.d.reasoning)}</div>` : ""}
       <ul>${it.d.results.map(r => `<li class="${r.accepted ? "ok" : "no"}">${r.accepted ? "&#10003;" : "&#10007;"} ${esc(r.reason)}</li>`).join("")}</ul></div>`
-  ).join("") || `<div class="sub">No dispatches yet.</div>`;
+  ).join("") || `<div class="sub">No orders recorded yet.</div>`;
 }
 function drawChart() {
   const pts = frames.filter(f => f.timings);
   const W = 900, H = 200, L = 44, B = 24, T = 10;
-  const tot = f => f.timings.aiMs + f.timings.seatAutomationMs + f.timings.maskMs + f.timings.saveMs;
+  if (!pts.length) {
+    $("chart").style.display = "none";
+    $("stats").textContent = "No timing samples recorded.";
+    return;
+  }
+  // A legacy masked-view measurement is not the same operation as end/start turn processing.
+  const parts = [
+    ["aiMs", "--accent", "AI turns"],
+    ["seatMs", "--ok", "Seat actions"],
+    ["turnMs", "--warn", "Turn processing"],
+    ["seatAutomationMs", "--ok", "Seat stewardship"],
+    ["maskMs", "--warn", "Masked view"],
+    ["saveMs", "--muted", "Save + gzip"],
+  ].filter(([key]) => pts.some(f => Number.isFinite(f.timings[key])));
+  const tot = f => parts.reduce((sum, [key]) => sum + (f.timings[key] ?? 0), 0);
   const max = Math.max(1, ...pts.map(tot));
   const step = Math.pow(10, Math.floor(Math.log10(max))) / 2;
   const top = Math.ceil(max / step) * step;
   const bw = (W - L - 8) / Math.max(1, pts.length);
   const y = v => H - B - (v / top) * (H - B - T);
-  const parts = [["aiMs", css("--accent")], ["seatAutomationMs", css("--ok")], ["maskMs", css("--warn")], ["saveMs", css("--muted")]];
   let s = "";
   for (let k = 0; k <= 4; k++) { const v = top * k / 4; s += `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="${css("--line")}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${Math.round(v)}</text>`; }
   pts.forEach((f, i) => {
     let acc = 0; const x = L + 4 + i * bw;
-    parts.forEach(([k, col]) => { const v = f.timings[k]; s += `<rect x="${x}" y="${y(acc + v)}" width="${Math.max(1, bw - 1)}" height="${y(acc) - y(acc + v)}" fill="${col}"/>`; acc += v; });
+    parts.forEach(([k, col]) => { const v = f.timings[k] ?? 0; s += `<rect x="${x}" y="${y(acc + v)}" width="${Math.max(1, bw - 1)}" height="${y(acc) - y(acc + v)}" fill="${css(col)}"/>`; acc += v; });
     if (i % Math.ceil(pts.length / 10) === 0) s += `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${f.turn}</text>`;
   });
   $("chart").innerHTML = s;
-  const avg = k => Math.round(pts.reduce((a, f) => a + f.timings[k], 0) / Math.max(1, pts.length));
-  const loads = pts.map(f => f.timings.loadMs).filter(v => v != null);
+  const avg = key => {
+    const samples = pts.map(f => f.timings[key]).filter(Number.isFinite);
+    return Math.round(samples.reduce((a, b) => a + b, 0) / samples.length);
+  };
   const last = pts[pts.length - 1];
-  $("stats").innerHTML = [
-    [css("--accent"), "AI turns (all other civs)", avg("aiMs")],
-    [css("--ok"), "Seat stewardship", avg("seatAutomationMs")],
-    [css("--warn"), "Masked view", avg("maskMs")],
-    [css("--muted"), "Save + gzip", avg("saveMs")],
-  ].map(([c, l, v]) => `<span><span class="sw" style="display:inline-block;background:${c}"></span> ${l}: <b>${v} ms</b> avg</span>`).join("")
-    + `<span>Load: <b>${loads.length ? Math.round(loads.reduce((a, b) => a + b) / loads.length) : "–"} ms</b> avg</span>`
+  $("stats").innerHTML = parts.map(([key, color, label]) =>
+    `<span><span class="sw" style="display:inline-block;background:${css(color)}"></span> ${label}: <b>${avg(key)} ms</b> avg</span>`
+  ).join("")
+    + (pts.some(f => Number.isFinite(f.timings.loadMs)) ? `<span>Load: <b>${avg("loadMs")} ms</b> avg</span>` : "")
     + `<span>Save size: <b>${last ? Math.round(last.timings.saveBytes / 1024) : 0} KB</b></span>`;
 }
-$("legend").innerHTML = civs.filter(c => !c.isCityState && c.civ !== "Barbarians").map(c =>
-  `<span><span class="sw" style="background:${c.outer}"></span>${c.civ}${seats.has(c.civ) ? " (agent)" : ""}</span>`).join("")
-  + `<span><span class="sw" style="background:#999"></span>city-states shaded by color</span>`;
+function drawLegend(fr) {
+  $("legend").innerHTML = civs.filter(c => !c.isCityState && c.civ !== "Barbarians").map(c =>
+    `<span><span class="sw" style="background:${c.outer}"></span>${esc(c.civ)}${hasSeat(fr, c.civ) ? " (seat)" : ""}</span>`).join("")
+    + `<span><span class="sw" style="background:#999"></span>city-states shaded by color</span>`;
+}
 
-const sl = $("slider"); sl.max = frames.length - 1; sl.value = frames.length - 1;
+const sl = $("slider"); sl.max = Math.max(0, frames.length - 1); sl.value = sl.max;
+sl.disabled = $("play").disabled = frames.length < 2;
 sl.addEventListener("input", () => draw(+sl.value));
 let timer = null;
 $("play").addEventListener("click", () => {
@@ -232,5 +262,11 @@ $("play").addEventListener("click", () => {
   $("play").textContent = "Pause";
   timer = setInterval(() => { if (+sl.value >= frames.length - 1) { clearInterval(timer); timer = null; $("play").textContent = "Play"; return; } sl.value = +sl.value + 1; draw(+sl.value); }, 350);
 });
-draw(frames.length - 1); drawChart();
+if (frames.length) draw(frames.length - 1);
+else {
+  cv.style.display = "none";
+  $("turnLabel").textContent = "No frames";
+  $("log").textContent = "Replay history is unavailable for this game.";
+}
+drawChart();
 </script>
