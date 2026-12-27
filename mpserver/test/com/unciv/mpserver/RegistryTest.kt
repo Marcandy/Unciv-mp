@@ -2,6 +2,7 @@ package com.unciv.mpserver
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -63,6 +64,19 @@ class RegistryTest {
             assertTrue(h.commit(CommitRequest("Germany")).sealed)
             assertEquals(tech, h.civ("Germany")!!.tech.currentTechnologyName())
         }
+    }
+
+    @Test fun queuedSeatRequestsMustStillMatchTheCurrentGameAndSeat() {
+        val host = GameRegistry.create(request, dir)
+        val old = host.seats.getValue("America").token
+        val seat = host.assignSeat("America")
+        assertFalse(GameRegistry.authorizeSeat(host, "America", old))
+        assertFalse(GameRegistry.authorizeSeat(host, "America", null))
+        assertEquals(0L, seat.lastSeen)
+        assertTrue(GameRegistry.authorizeSeat(host, "America", seat.token))
+        assertTrue(seat.lastSeen > 0)
+        GameRegistry.close()
+        assertFalse(GameRegistry.authorizeSeat(host, "America", seat.token))
     }
 
     @Test fun aReissuedSeatKeepsItsPlanAndDropsTheOldToken() {

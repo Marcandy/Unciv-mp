@@ -51,6 +51,13 @@ object GameRegistry {
     /** Required for creating games, autoplay and the full-map replay. */
     val adminToken: String = System.getenv("MP_ADMIN_TOKEN") ?: UUID.randomUUID().toString()
 
+    /** Check the current seat on the game thread, in the same operation as the action it authorizes. */
+    fun authorizeSeat(game: GameHost, civ: String, token: String?): Boolean {
+        if (game !== host || token == null || game.seats[civ]?.token != token) return false
+        game.touch(civ)
+        return true
+    }
+
     /** Games follow each other in one process but never overlap: a running game has to end or be closed first. */
     fun create(request: CreateGameRequest, dir: File = dataDir): GameHost {
         host?.let {
@@ -104,15 +111,14 @@ private suspend fun RoutingCall.host(): GameHost? {
     return host
 }
 
-/** Seat tokens: a seat can only read its own view and act for itself. Any authorized call counts as presence. */
-private suspend fun RoutingCall.authorizedFor(host: GameHost, civ: String): Boolean {
-    val seat = host.seats[civ]
-    if (seat == null || seat.token != request.headers["X-Seat-Token"]) {
-        respond(HttpStatusCode.Forbidden, mapOf("error" to "seat token required for $civ"))
-        return false
+private class SeatDenied(civ: String) : Exception("seat token required for $civ")
+
+private suspend inline fun <reified T : Any> RoutingCall.onSeat(host: GameHost, civ: String, crossinline block: () -> T) {
+    val token = request.headers["X-Seat-Token"]
+    onGame {
+        if (!GameRegistry.authorizeSeat(host, civ, token)) throw SeatDenied(civ)
+        block()
     }
-    withContext(gameThread) { host.touch(civ) }
-    return true
 }
 
 private suspend fun RoutingCall.isAdmin(): Boolean {
@@ -126,6 +132,7 @@ private suspend inline fun <reified T : Any> RoutingCall.onGame(crossinline bloc
     val result = withContext(gameThread) { runCatching { block() } }
     result.fold({ respond(it) }, { e ->
         when (e) {
+            is SeatDenied -> respond(HttpStatusCode.Forbidden, mapOf("error" to e.message))
             is IllegalArgumentException -> respond(HttpStatusCode.BadRequest, mapOf("error" to (e.message ?: "bad request")))
             is IllegalStateException -> respond(HttpStatusCode.Conflict, mapOf("error" to (e.message ?: "conflict")))
             is java.io.IOException -> {
@@ -189,7 +196,12 @@ fun main(args: Array<String>) {
             get("/games/{id}/wait") {
                 val host = call.host() ?: return@get
                 val after = call.request.queryParameters["after"]?.toIntOrNull() ?: -1
-                call.request.queryParameters["civ"]?.let { civ -> if (!call.authorizedFor(host, civ)) return@get }
+                // The summary is public. Only the heartbeat requires a seat, before suspending the poll.
+                call.request.queryParameters["civ"]?.let { civ ->
+                    val token = call.request.headers["X-Seat-Token"]
+                    if (!withContext(gameThread) { GameRegistry.authorizeSeat(host, civ, token) })
+                        return@get call.respond(HttpStatusCode.Forbidden, mapOf("error" to "seat token required for $civ"))
+                }
                 withTimeoutOrNull(25_000) { host.turn.first { it > after } }
                 call.onGame { host.summary() }
             }
@@ -197,39 +209,34 @@ fun main(args: Array<String>) {
             get("/games/{id}/view/{civ}") {
                 val host = call.host() ?: return@get
                 val civ = call.parameters["civ"]!!
-                if (!call.authorizedFor(host, civ)) return@get
-                call.onGame { host.view(civ) }
+                call.onSeat(host, civ) { host.view(civ) }
             }
 
             get("/games/{id}/brief/{civ}") {
                 val host = call.host() ?: return@get
                 val civ = call.parameters["civ"]!!
-                if (!call.authorizedFor(host, civ)) return@get
-                call.onGame { host.brief(civ) }
+                call.onSeat(host, civ) { host.brief(civ) }
             }
 
             post("/games/{id}/intents") {
                 val host = call.host() ?: return@post
                 val batch = call.receive<IntentBatch>()
-                if (!call.authorizedFor(host, batch.civ)) return@post
-                call.onGame { host.submitIntents(batch) }
+                call.onSeat(host, batch.civ) { host.submitIntents(batch) }
             }
 
             /** Commit this seat's plan for the round. Kept at /end-turn for existing clients. */
             for (path in listOf("/games/{id}/commit", "/games/{id}/end-turn")) post(path) {
                 val host = call.host() ?: return@post
                 val req = call.receive<CommitRequest>()
-                if (!call.authorizedFor(host, req.civ)) return@post
-                call.onGame { host.commit(req) }
+                call.onSeat(host, req.civ) { host.commit(req) }
             }
 
             /** present=false: the seat leaves and the AI plays it from the next resolution on. */
             post("/games/{id}/presence/{civ}") {
                 val host = call.host() ?: return@post
                 val civ = call.parameters["civ"]!!
-                if (!call.authorizedFor(host, civ)) return@post
                 val present = call.request.queryParameters["present"] != "false"
-                call.onGame {
+                call.onSeat(host, civ) {
                     if (!present) host.leave(civ)
                     mapOf("civ" to civ, "presence" to if (present) "PRESENT" else "OFFLINE")
                 }

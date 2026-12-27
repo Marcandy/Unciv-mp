@@ -14,7 +14,7 @@ import java.nio.file.StandardCopyOption
  * Durable state for one game, in data/games/<id>/:
  * - meta.json: request + seat tokens (rewritten when a seat is given out)
  * - save.txt: the Unciv save at the start of the current round, replaced atomically after each resolution
- * - result.json: what happened to every seat's orders in the last resolved round
+ * - result.json and result.previous.json: results on either side of the atomic save replacement
  * - frames.jsonl: one replay frame per round
  * - closed: present once the host gave the game up; it is not restored any more
  * - plans.jsonl: intents and commits for the open round, fsynced before they are acknowledged
@@ -28,6 +28,7 @@ class GameStore(val dir: File) {
     private val saveFile = File(dir, "save.txt")
     private val plansFile = File(dir, "plans.jsonl")
     private val resultFile = File(dir, "result.json")
+    private val previousResultFile = File(dir, "result.previous.json")
     private val framesFile = File(dir, "frames.jsonl")
 
     init { dir.mkdirs() }
@@ -48,11 +49,18 @@ class GameStore(val dir: File) {
         }
     }
 
-    /** Written before the round's save: after a crash in between, its turn does not fit the save and it is ignored. */
-    fun writeResult(result: LastRound) = atomicWrite(resultFile, json.encodeToString(LastRound.serializer(), result))
+    /** Keep the result matching save.txt until the new save is durable. A retry must not rotate it away. */
+    fun writeResult(result: LastRound) {
+        if (resultFor(resultFile, result.turn) != null)
+            Files.move(resultFile.toPath(), previousResultFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        atomicWrite(resultFile, json.encodeToString(LastRound.serializer(), result))
+    }
 
-    fun readResult(gameTurn: Int): LastRound? = readable(resultFile) { json.decodeFromString(LastRound.serializer(), it.readText()) }
-        ?.takeIf { it.turn == gameTurn - 1 }
+    fun readResult(gameTurn: Int): LastRound? =
+        resultFor(resultFile, gameTurn) ?: resultFor(previousResultFile, gameTurn)
+
+    private fun resultFor(file: File, gameTurn: Int): LastRound? =
+        readable(file) { json.decodeFromString(LastRound.serializer(), it.readText()) }?.takeIf { it.turn == gameTurn - 1 }
 
     /** The save already advanced. Optional replay storage must never interrupt round cleanup. */
     fun appendFrame(frame: ReplayFrame) {

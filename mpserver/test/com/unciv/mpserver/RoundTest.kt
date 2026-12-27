@@ -205,6 +205,32 @@ class RoundTest {
         assertEquals("AI", next.seatModes["America"])
     }
 
+    @Test fun restartDuringSaveRetriesKeepsResultsForTheDurableTurn() {
+        val host = newHost()
+        host.touch("America")
+        host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "saved"))))
+        host.commit(CommitRequest("America"))
+        host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "pending"))))
+        val dir = File(dataDir, "t")
+        val blocked = File(dir, "save.txt.tmp")
+        assertTrue(blocked.mkdir())
+        assertThrows(java.io.IOException::class.java) { host.commit(CommitRequest("America")) }
+        assertThrows(java.io.IOException::class.java) { host.tick() }
+
+        val restored = GameHost.restore(dir)!!
+        val view = restored.view("America")
+        assertEquals(1, view.turn)
+        assertTrue(view.committed)
+        assertEquals("saved", view.lastOrders.single().intent.text)
+        assertEquals("pending", view.plan.single().text)
+        assertTrue(blocked.delete())
+        restored.touch("America")
+        assertNotNull(restored.tick())
+        val next = GameHost.restore(dir)!!.view("America")
+        assertEquals(2, next.turn)
+        assertEquals("pending", next.lastOrders.single().intent.text)
+    }
+
     @Test fun retryingASaveNeverPlaysTheSameCommitTwice() {
         val host = newHost()
         host.touch("America")

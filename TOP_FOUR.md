@@ -4,13 +4,21 @@
 
 Stopped 2026-12-26 after cycle 6. 16 outcomes verified, 10 A and 6 B. No independent A or B work
 survived the rescan. HB-1 (team communication) and HB-2 (new player actions) await the owner.
-Cycles 1–6 are bundled on `top-four/mpserver-orders-recovery` for delivery to the fork's `master`.
+Cycles 1–6 are bundled in [PR #4](https://github.com/Marcandy/Unciv-mp/pull/4) against the fork's `master`.
 Follow the commit, PR, adversarial review and merge workflow in `.top-four/project.md`.
 
 C items, not built: "cannot build X now" does not say the queue is full; a malformed request body gets a vague 400; the brief does not say
 who won (the summary does); `strategist.py` still offers war declarations and does not use the new orders.
 
 ## History
+
+### Adversarial review of PR #4, 2026-12-27
+
+Restarting while a save was blocked restored the pending commit but lost the previous turn's results.
+GameStore now keeps the result matching the durable save even after repeated retries. The new test failed on
+the first PR commit. Also moved seat validation and the authorized action into one game-thread operation
+so reassignment cannot intervene. Rechecked the old token on six routes, the new seat's plan, private
+results, restart, replay failure and 40 two-seat rounds over HTTP. All 60 Kotlin and 3 Python tests passed.
 
 ### Cycle 6, 2026-12-26
 

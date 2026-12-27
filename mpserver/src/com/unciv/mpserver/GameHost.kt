@@ -50,8 +50,7 @@ class GameHost private constructor(
     private val store: GameStore,
     seats: Map<String, Seat>,
 ) {
-    /** Replaced as a whole, never mutated: HTTP threads read it to check tokens. */
-    @Volatile var seats: Map<String, Seat> = seats
+    var seats: Map<String, Seat> = seats
         private set
     lateinit var game: GameInfo
         private set
