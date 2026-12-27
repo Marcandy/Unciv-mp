@@ -1,0 +1,111 @@
+# Top Four run log
+
+## Current checkpoint
+
+Stopped 2026-12-26 after cycle 6. 16 outcomes verified, 10 A and 6 B. No independent A or B work
+survived the rescan. HB-1 (team communication) and HB-2 (new player actions) await the owner.
+Cycles 1–6 are bundled on `top-four/mpserver-orders-recovery` for delivery to the fork's `master`.
+Follow the commit, PR, adversarial review and merge workflow in `.top-four/project.md`.
+
+C items, not built: "cannot build X now" does not say the queue is full; a malformed request body gets a vague 400; the brief does not say
+who won (the summary does); `strategist.py` still offers war declarations and does not use the new orders.
+
+## History
+
+### Cycle 6, 2026-12-26
+
+**c6-1 A verified.** With save.txt.tmp blocked for 2.4 s, one commit reached turn 5. The scheduler
+was running the engine again on each failed write. GameHost now retries persistence of the resolved
+round even with no players present. While pending, the summary stays on the published turn without
+a deadline and Main returns HTTP 503 for unavailable views and writes. The prior journal remains
+available for restart. An interrupted process can still re-resolve the round from that journal.
+
+Files in mpserver: GameHost.kt, Main.kt, RoundTest.kt, README.md. Snapshot failed at turn 3 instead
+of 1 after two retries. Diff reviewed, 58 Kotlin and 3 Python tests passed. Live HTTP: blocked save,
+503 on commit, view, brief, submit and autoplay, summary held turn 0. After unblocking and restart,
+turn 1 with one result and two frames. Separate 40-round two-seat control passed before and after.
+Unexpected finding from cycle 5: fixing the replay append did not cover failure before the game save.
+Recorded the storage check in learned.md. No dependencies. Three slots empty. No Android, desktop,
+Huge benchmark, external model, MCP runtime or full core suite this run.
+
+### Cycle 5, 2026-12-26
+
+| ID | Tier | Outcome and before/after evidence | Files |
+| --- | --- | --- | --- |
+| c5-1 | A | America committed without delegation. After restart Germany alone returned. America used to found Washington under AI, now stays in PLAN and AI takes over next round. | GameHost, RoundTest |
+| c5-2 | A | Build Scout, buy Scout, build Warrior left an older Water Mill first. Warrior now first. Buying an older build leaves the new order intact. | IntentValidator, OrdersTest |
+| c5-3 | A | Failed replay append caused HTTP 500 and repeated the committed plan. Now the round closes normally and the next frame survives a torn line. Missing frames can leave gaps after restart. | GameStore, RoundTest |
+| c5-4 | B | Two turns later only Mining and Worker showed. After restart the owner now sees Archery and Scout coming next in the JSON view and brief. | Protocol, MaskedView, OrdersTest |
+
+All four verified with red against each snapshot, combined checks, diff review and a live Tiny HTTP walk.
+Updated mpserver/README.md. No dependencies or upstream changes. Earlier restart tests had reconnected
+both seats, masking the delegation problem. Older queue items exposed the stale insertion position.
+Tested both cases with controls. Android, desktop, real MCP and paid model calls outside this run.
+
+### Cycle 4, 2026-12-26
+
+**c4-1 A verified.** A delayed strategist can no longer submit or commit for the wrong round.
+Tiny live game, 2 s timer, 3.2 s simulated decision. Before, replay frame 2 held Rome's turn 0 decision.
+After, the bot discarded it and frame 2 held turn 1's decision. Frames through turn 4 matched.
+Both late submission and late commit tests failed on the snapshot. The on-time control passed.
+Combined Top Four check passed. Reviewed diff. The first test counted writes and missed stale content,
+so it now compares the actual decision with the turn that received it.
+
+Changed mpserver/agents/{client,strategist,mcp_server,test_strategist}.py, mpserver/README.md and
+.top-four/config.json (Python unittest discovery). No new dependency. MCP tools accept optional
+expected_turn for compatibility. Live HTTP checks using stub MCP registration rejected both stale calls
+and accepted current orders. Clients omitting the turn remain unguarded. No real MCP transport, paid
+model, Android or desktop run. Three slots empty. No new practice added.
+
+### Cycle 3, 2026-12-25
+
+| ID | Tier | Outcome | Seen before | Proof |
+| --- | --- | --- | --- | --- |
+| c3-1 | B | Teammates see each other's planned orders, enemies do not | Nothing a teammate planned was visible | red, control for enemy and private notes |
+| c3-2 | B | The host can reissue a seat token or give an AI civ to a late joiner | No endpoint; 403 for any AI civ | HTTP walk before and after, `RegistryTest` (needs a new entry point, so no `red`) |
+
+Files: `GameHost`, `GameStore`, `Main`, `MaskedView`, `Protocol`, `OrdersTest`, `RegistryTest`, `README.md`, `agents/client.py`.
+Two slots empty. Dropped after checking: "the unit list hides strong units" (all offered at turns 116 and 176).
+Found by the walk: the Python client could not play a civ with a space in its name ("The Netherlands"); fixed with c3-2.
+Combined walk: 150 rounds of random orders, 0 errors; Huge 8v8 with a late joiner at turn 60.
+
+### Cycle 2, 2026-12-25
+
+| ID | Tier | Outcome | Seen before | Proof |
+| --- | --- | --- | --- | --- |
+| c2-1 | A | AI help leaves the player's builds and gold alone; new `upgrade` order | 5 of 14 accepted builds replaced in the same round | red: `Monument` became `Warrior`, 45 gold spent; walk after: 0 of 12 replaced |
+| c2-2 | B | A player sees and can replace the plan of the open round | View had no plan | red: `[old, new]` instead of `[new]` |
+| c2-3 | B | The host can start the next game once one is won or closed | 409 for ever, also after a restart | HTTP walk before and after, `RegistryTest` (needs new entry points, so no `red`) |
+| c2-4 | B | Results, replay and shared vision survive a restart | `lastOrders` 1 -> 0, frames 2 -> 0 | red on the restart test; walk after: 1 -> 1, 2 -> 2 |
+
+Files: `GameHost`, `GameStore` (new `result.json`, `frames.jsonl`, `closed` next to the save), `Main`, `MaskedView`, `Protocol`,
+`UnitOrders`, `OrdersTest`, new `RegistryTest`, `README.md`, `agents/client.py`, `agents/mcp_server.py`. No upstream files, no libraries.
+
+Prediction vs result: both suspicions from cycle 1 were real. Missed in discovery and found by a strict test: after a restart a seat
+lost its teammates' vision until the next round (68 visible tiles became 33), fixed in c2-4.
+Combined walk: 150 rounds of random orders, 0 errors. Not tested: MCP server (`mcp` package not installed), Android, desktop.
+
+### Cycle 1, 2026-12-25
+
+Evidence: live server, Tiny 2v2, America and Germany as API seats, 73 rounds over HTTP.
+
+| ID | Tier | Outcome | Seen before | Proof |
+| --- | --- | --- | --- | --- |
+| c1-1 | A | Each seat reads what happened to its own orders, and only its own | Germany's commit reply held America's orders; America got nothing | red: keys `[America, Germany]` instead of `[Germany]` |
+| c1-2 | A | Builds and research run in the order listed | `Monument, Scout, Worker` built Worker; second tech replaced the first | red: `[Warrior, Scout, Monument]` |
+| c1-3 | A | Orders to units: move, attack, foundCity, hold | No unit intent; without AI help no first city | red on all 4 unit tests |
+| c1-4 | A | Orders to adopt policies and buy with gold | 304 gold unspent at turn 73, no policies | red on the spending test |
+
+Files: `GameHost`, `IntentValidator`, `MaskedView`, `Protocol`, new `UnitOrders.kt`, new `OrdersTest.kt`, `README.md`, `agents/mcp_server.py`.
+`RoundTest.restartKeepsAcknowledgedPlansAndCommits` changed on purpose: it read America's results from Germany's reply, which was the leak.
+No new libraries. No upstream files touched.
+
+Combined walk: 132 rounds, 2 seats, random valid orders of every kind over HTTP, 0 errors. Huge 8v8 at turn 110: view 20-36 ms
+(306-319 KB), 17 move orders checked in 49-62 ms, about 0.5 s server time per round.
+
+Prediction vs result
+- Spending did not raise America's score in the walk (186 at turn 73 both times). The scripted player spent badly; the outcome is
+  that a player *can* spend, not that it wins.
+- Wasted: about 10 minutes on `core` recompiling (fixed: check builds in a fixed folder) and one wait on output my own filter had removed.
+- Not tested: air units, nukes, capturing a city by order, the MCP server itself, Android and desktop builds.
+- No practice added to `learned.md`.

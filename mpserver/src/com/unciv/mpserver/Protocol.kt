@@ -94,13 +94,20 @@ data class GameSummary(
 /** One player's intent. Checked against that player's knowledge on submit, applied when the round resolves. */
 @Serializable
 data class Intent(
-    /** research | build | note */
+    /** research | build | buy | policy | move | attack | foundCity | upgrade | hold | note */
     val type: String,
     val tech: String? = null,
     val city: String? = null,
     val item: String? = null,
     val target: String? = null,
     val text: String? = null,
+    /** For move, attack, foundCity, upgrade and hold: [UnitDto.id]. */
+    val unit: Int? = null,
+    /** Target tile of move and attack. */
+    val x: Int? = null,
+    val y: Int? = null,
+    /** Policy or policy branch to adopt. */
+    val policy: String? = null,
 )
 
 @Serializable
@@ -108,6 +115,8 @@ data class IntentBatch(
     val civ: String, val intents: List<Intent>, val reasoning: String? = null,
     /** Snapshot turn; omitted only by legacy clients. Mismatches return HTTP 409. */
     val expectedTurn: Int? = null,
+    /** Drop everything this seat planned earlier in the round first; with no intents it clears the plan. */
+    val replace: Boolean = false,
 )
 
 @Serializable
@@ -127,7 +136,7 @@ data class CommitRequest(val civ: String, val delegateRest: Boolean = true, val 
 @Serializable
 data class CommitResult(
     val turn: Int,
-    /** True when this commit sealed the round; [round] then holds its result. */
+    /** True when this commit sealed the round; [round] then holds its result, with only this seat's orders. */
     val sealed: Boolean,
     val waitingFor: List<String>,
     val round: RoundResult? = null,
@@ -177,6 +186,24 @@ data class TileDto(
 data class CityDto(
     val name: String, val x: Int, val y: Int, val population: Int,
     val producing: String, val turnsLeft: Int? = null, val isCapital: Boolean,
+    val buildQueue: List<String> = emptyList(),
+)
+
+@Serializable
+data class PositionDto(val x: Int, val y: Int)
+
+/** One of the seat's own units. */
+@Serializable
+data class UnitDto(
+    val id: Int, val name: String, val x: Int, val y: Int, val health: Int, val movement: Float,
+    val canFoundCity: Boolean = false,
+    /** Tiles this unit can attack this round, moving first if needed. */
+    val attackTargets: List<PositionDto> = emptyList(),
+    /** Set while the unit is on its way after an earlier move order. */
+    val movingTo: PositionDto? = null,
+    /** Next upgrade the civ has the tech and resources for, and its price. */
+    val upgradeTo: String? = null,
+    val upgradeCost: Int? = null,
 )
 
 @Serializable
@@ -187,6 +214,12 @@ data class OwnCivDto(
     val civ: String, val gold: Int, val goldPerTurn: Int, val sciencePerTurn: Int,
     val culturePerTurn: Int, val happiness: Int, val researching: String?, val researchTurns: String?,
     val techsKnown: Int, val units: Map<String, Int>, val score: Int, val team: String? = null,
+    val culture: Int = 0,
+    val nextPolicyCost: Int = 0,
+    val policies: List<String> = emptyList(),
+    /** What a policy order can adopt this round; empty while there is not enough culture. */
+    val adoptablePolicies: List<String> = emptyList(),
+    val researchQueue: List<String> = emptyList(),
 )
 
 @Serializable
@@ -199,6 +232,18 @@ data class CivViewDto(
     val buildOptions: Map<String, List<String>>,
     val notifications: List<String>,
     val tiles: List<TileDto>,
+    /** What happened to this seat's own orders when the last round resolved. */
+    val lastOrders: List<IntentResult> = emptyList(),
+    /** How this seat was played last round: PLAN, PLAN+AI, AI. */
+    val lastMode: String? = null,
+    /** This seat's accepted orders for the open round, in the order they were sent. */
+    val plan: List<Intent> = emptyList(),
+    val committed: Boolean = false,
+    /** Orders teammates plan for the open round (their notes stay private). Only in fixed-team games. */
+    val teamPlans: Map<String, List<Intent>> = emptyMap(),
+    val units: List<UnitDto> = emptyList(),
+    /** Per city, what its owner can buy right now, with the price in gold. */
+    val buyOptions: Map<String, Map<String, Int>> = emptyMap(),
 )
 
 // ---- Replay (spectator snapshots for the demo viewer, admin only) ----
@@ -248,6 +293,10 @@ data class ReplayTile(val x: Int, val y: Int, val terrain: String, val features:
 /** Everything needed to rebuild a [GameHost] after a restart, next to save.txt. */
 @Serializable
 data class GameMeta(val gameId: String, val request: CreateGameRequest, val seatTokens: Map<String, String>)
+
+/** What the views show about the last resolved round, kept in result.json. */
+@Serializable
+data class LastRound(val turn: Int, val seatModes: Map<String, String>, val intentResults: Map<String, List<IntentResult>>)
 
 /** One line of plans.jsonl: a submitted batch or a commit, tagged with the round it belongs to. */
 @Serializable

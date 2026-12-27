@@ -1,0 +1,30 @@
+{
+  "checks": {
+    "agents": "python3 -m unittest discover -s mpserver/agents",
+    "mpserver": "D=\"${TMPDIR:-/tmp}/unciv-top-four\"; mkdir -p \"$D\" && rsync -a --delete ./ \"$D/\" && cd \"$D\" && env -u ANDROID_HOME ./gradlew --no-daemon --console=plain :mpserver:test > out.log 2>&1 && grep \"BUILD SUCC\" out.log || { grep \"^e: \" out.log; grep -h -B1 \"<failure message\" mpserver/build/test-results/test/*.xml | grep -o \"testcase name=\\\"[^\\\"]*\\|failure message=\\\"[^\\\"]\\{0,200\\}\"; tail -3 out.log; exit 1; }"
+  },
+  "block": [
+    "claude",
+    "codex",
+    "gh",
+    "adb"
+  ],
+  "tests": [
+    "test_*.py",
+    "*/test_*.py",
+    "*_test.*",
+    "*.test.*",
+    "*.spec.*",
+    "*_spec.rb",
+    "conftest.py",
+    "*/conftest.py",
+    "test/*",
+    "tests/*",
+    "*/test/*",
+    "*/tests/*",
+    "*/__tests__/*",
+    "spec/*",
+    "*/__snapshots__/*"
+  ],
+  "timeout": 1800
+}

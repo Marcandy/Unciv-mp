@@ -19,6 +19,7 @@ import com.unciv.ui.screens.victoryscreen.RankingType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 enum class Presence { PRESENT, OFFLINE }
@@ -41,17 +42,21 @@ class Seat(val civ: String, val token: String, val team: String?) {
  * 2. Sealing: when every PRESENT seat has committed, or the turn timer runs out. With nobody present the
  *    game pauses; it never waits for a seat that is not there.
  * 3. Resolution ([RoundEngine]): plans applied in a seeded, team-interleaved order. A seat that did not
- *    commit in time, or asked for it, gets AI stewardship for the rest; an OFFLINE seat is played by the AI.
+ *    commit in time, or asked for it, gets AI stewardship for the rest. Full AI covers uncommitted OFFLINE seats.
  */
 class GameHost private constructor(
     val gameId: String,
     val request: CreateGameRequest,
     private val store: GameStore,
-    val seats: Map<String, Seat>,
+    seats: Map<String, Seat>,
 ) {
+    /** Replaced as a whole, never mutated: HTTP threads read it to check tokens. */
+    @Volatile var seats: Map<String, Seat> = seats
+        private set
     lateinit var game: GameInfo
         private set
-    private val plans = HashMap<String, MutableList<Intent>>()
+    /** Accepted intents per seat, one list per submitted batch: order matters within a batch (see [IntentValidator.applyPlan]). */
+    private val plans = HashMap<String, MutableList<List<Intent>>>()
     private val reasoning = HashMap<String, String>()
     private val commits = HashMap<String, CommitRequest>()
     private var roundOpenedAt = System.currentTimeMillis()
@@ -60,9 +65,13 @@ class GameHost private constructor(
     /** Every overextension and bounty applied so far (not persisted; for benches and logs). */
     val catchUpLog = ArrayList<String>()
     private val frames = ArrayList<ReplayFrame>()
-    private var lastResult: RoundResult? = null
+    private var lastResult: LastRound? = null
+    private data class PendingSave(val result: LastRound, val seatMs: Long, val aiMs: Long, val turnMs: Long)
+    private var pendingSave: PendingSave? = null
     var winningTeam: String? = null
         private set
+
+    private var closed = false
 
     private val _turn = MutableStateFlow(0)
     /** Readable from any thread: lets HTTP long-polls wait without touching the game thread. */
@@ -100,10 +109,17 @@ class GameHost private constructor(
             val host = GameHost(meta.gameId, meta.request, store, seats)
             host.game = game
             UncivGame.Current.gameInfo = game
+            // Loading computes sight civ by civ, before teammates' units have any: shared vision needs a second pass
+            game.civilizations.filter { it.isMajorCiv() && it.isAlive() }.forEach { it.cache.updateViewableTiles() }
+            host.lastResult = store.readResult(game.turns)
+            host.frames += store.readFrames(game.turns)
+            if (game.turns > 0) host.updateEvents()
             for (entry in planLog) {
                 entry.batch?.let { host.bufferBatch(it) }
                 entry.commit?.let { host.commits[it.civ] = it }
             }
+            // A seat given out after the last save is still an AI civ in that save
+            for (civ in seats.keys) host.civ(civ)?.playerType = PlayerType.Human
             host.winningTeam = TeamRules.winningTeam(game, meta.request.teams)
             host._turn.value = game.turns
             return host
@@ -155,22 +171,41 @@ class GameHost private constructor(
         it.presence(now) == Presence.PRESENT && civ(it.civ)?.isAlive() == true
     }
 
+    /** The engine may be one turn ahead of the last durable, published state. */
+    private fun requireSaved() {
+        if (pendingSave != null) throw IOException("Waiting for the resolved round to be saved")
+    }
+
     private fun checkTurn(expectedTurn: Int?) {
+        requireSaved()
         check(expectedTurn == null || expectedTurn == game.turns) {
             "expected turn $expectedTurn but current turn is ${game.turns}; refresh your view"
         }
     }
 
-    fun view(civName: String): CivViewDto =
-        MaskedView.build(game, civ(civName) ?: error("Unknown civ $civName")) { TeamRules.teamOf(request.teams, it) }
+    fun view(civName: String): CivViewDto {
+        requireSaved()
+        return MaskedView.build(game, civ(civName) ?: error("Unknown civ $civName")) { TeamRules.teamOf(request.teams, it) }
+            .copy(lastOrders = lastResult?.intentResults?.get(civName).orEmpty(), lastMode = lastResult?.seatModes?.get(civName),
+                plan = plans[civName].orEmpty().flatten(), committed = civName in commits,
+                teamPlans = teamPlans(civName))
+    }
+
+    private fun teamPlans(civName: String): Map<String, List<Intent>> {
+        val team = TeamRules.teamOf(request.teams, civName)
+        if (!request.fixedTeams || team == null) return emptyMap()
+        return seats.values.filter { it.civ != civName && it.team == team }
+            .associate { seat -> seat.civ to plans[seat.civ].orEmpty().flatten().filter { it.type != "note" } }
+            .filterValues { it.isNotEmpty() }
+    }
 
     fun brief(civName: String): String = MaskedView.brief(view(civName), events[civName].orEmpty())
 
-    fun deadline(): Long? = if (paused || winningTeam != null) null
+    fun deadline(): Long? = if (paused || winningTeam != null || pendingSave != null) null
         else roundOpenedAt + request.turnTimer.secondsFor(game.turns) * 1000L
 
     fun summary(now: Long = System.currentTimeMillis()) = GameSummary(
-        gameId, game.turns,
+        gameId, turn.value,
         seats.values.map { SeatInfo(it.civ, it.team, "external", it.presence(now).name, it.civ in commits) } +
             game.civilizations.filter { it.isMajorCiv() && it.civName !in seats }
                 .map { SeatInfo(it.civName, TeamRules.teamOf(request.teams, it.civName), "unciv-ai", Presence.PRESENT.name) },
@@ -184,10 +219,11 @@ class GameHost private constructor(
         checkTurn(batch.expectedTurn)
         val civ = civ(batch.civ) ?: error("Unknown civ ${batch.civ}")
         require(batch.civ in seats) { "${batch.civ} is not an external seat" }
-        check(winningTeam == null) { "game is over" }
+        check(winningTeam == null && !closed) { "game is over" }
         check(civ.isAlive()) { "${batch.civ} is eliminated" }
         check(batch.civ !in commits) { "${batch.civ} already committed turn ${game.turns}" }
-        require(batch.intents.size + plans[batch.civ].orEmpty().size <= MAX_PLAN) { "plan larger than $MAX_PLAN intents" }
+        val kept = if (batch.replace) 0 else plans[batch.civ].orEmpty().sumOf { it.size }
+        require(batch.intents.size + kept <= MAX_PLAN) { "plan larger than $MAX_PLAN intents" }
         // Durable before acknowledged: a crash re-applies it on restore.
         store.appendPlan(PlanLogEntry(game.turns, batch = batch))
         return IntentBatchResult(game.turns, bufferBatch(batch, civ))
@@ -198,7 +234,8 @@ class GameHost private constructor(
             val problem = IntentValidator.check(civ, intent)
             IntentResult(intent, problem == null, problem ?: "planned for turn ${game.turns}")
         }
-        plans.getOrPut(batch.civ) { ArrayList() } += results.filter { it.accepted }.map { it.intent }
+        if (batch.replace) { plans.remove(batch.civ); reasoning.remove(batch.civ) }
+        plans.getOrPut(batch.civ) { ArrayList() } += listOf(results.filter { it.accepted }.map { it.intent })
         batch.reasoning?.let { reasoning[batch.civ] = it.take(IntentValidator.MAX_NOTE) }
         return results
     }
@@ -206,7 +243,7 @@ class GameHost private constructor(
     fun commit(req: CommitRequest): CommitResult {
         checkTurn(req.expectedTurn)
         require(req.civ in seats) { "${req.civ} is not an external seat" }
-        check(winningTeam == null) { "game is over" }
+        check(winningTeam == null && !closed) { "game is over" }
         check(civ(req.civ)?.isAlive() == true) { "${req.civ} is eliminated" }
         if (req.civ !in commits) {
             store.appendPlan(PlanLogEntry(game.turns, commit = req))
@@ -214,7 +251,27 @@ class GameHost private constructor(
         }
         val turnBefore = game.turns
         val result = tick()
-        return CommitResult(if (result != null) turnBefore else game.turns, result != null, waitingFor(), result)
+        // Other seats' orders are secret, above all from the enemy: they read their own in the view
+        val ownResult = result?.copy(intentResults = result.intentResults.filterKeys { it == req.civ })
+        return CommitResult(if (result != null) turnBefore else game.turns, result != null, waitingFor(), ownResult)
+    }
+
+    /**
+     * Gives out [civName] with a new token: a lost or leaked token stops working, an AI civ becomes a player's seat.
+     * Its open plan stays. The AI keeps playing it until the new player shows up.
+     */
+    fun assignSeat(civName: String): Seat {
+        requireSaved()
+        check(winningTeam == null && !closed) { "game is over" }
+        val team = requireNotNull(TeamRules.teamOf(request.teams, civName)) { "$civName is not on any team" }
+        val civ = civ(civName)!!
+        check(civ.isAlive()) { "$civName is eliminated" }
+        val seat = Seat(civName, UUID.randomUUID().toString(), team)
+        val updated = seats + (civName to seat)
+        store.writeMeta(GameMeta(gameId, request, updated.mapValues { it.value.token }))
+        civ.playerType = PlayerType.Human
+        seats = updated
+        return seat
     }
 
     /** Seat leaves: from now on its civ is played by the AI and no round waits for it. */
@@ -223,12 +280,19 @@ class GameHost private constructor(
         tick()
     }
 
+    /** Ends the game without a winner. A request that already holds this host must not touch the engine any more. */
+    fun close() {
+        store.markClosed()
+        closed = true
+    }
+
     private fun waitingFor(now: Long = System.currentTimeMillis()) =
         presentPlayers(now).filter { it.civ !in commits }.map { it.civ }
 
     /** Seals and resolves the round when it is due. Called on every commit and once a second by the scheduler. */
     fun tick(now: Long = System.currentTimeMillis()): RoundResult? {
-        if (winningTeam != null) return null
+        if (winningTeam != null || closed) return null
+        pendingSave?.let { return saveRound(it) }
         val present = presentPlayers(now)
         if (present.isEmpty()) {
             // Nobody to wait for, and nobody to play for: pause rather than let the world run unattended.
@@ -260,15 +324,21 @@ class GameHost private constructor(
                     return@resolve
                 }
                 seatMs += timed {
-                    results[civ.civName] = plans[civ.civName].orEmpty().map { IntentValidator.apply(civ, it) }
+                    val planned = IntentValidator.applyPlan(civ, plans[civ.civName].orEmpty())
+                    results[civ.civName] = planned
                     val commit = commits[civ.civName]
+                    // A restart resets presence, but a durable commit still governs this round.
+                    val fullAI = commit == null && seat.presence(now) == Presence.OFFLINE
+                    if (fullAI) UnitOrders.cancelMoves(civ)
+                    val ordered = UnitOrders.continueMoves(civ, planned.filter { it.accepted }.mapNotNull { it.intent.unit }.toSet())
+                    UnitOrders.finish(civ, ordered)
                     modes[civ.civName] = when {
-                        seat.presence(now) == Presence.OFFLINE -> {
+                        fullAI -> {
                             NextTurnAutomation.automateCivMoves(civ); "AI"
                         }
                         commit == null || commit.delegateRest -> {
                             // Stewardship: units and empty queues, no diplomacy or spending
-                            NextTurnAutomation.automateCivMoves(civ, tradeAndChangeState = false); "PLAN+AI"
+                            steward(civ); "PLAN+AI"
                         }
                         else -> "PLAN"
                     }
@@ -279,30 +349,65 @@ class GameHost private constructor(
                 catchUpLog += CatchUp.apply(game, request.teams, ownersBefore)
         }
 
+        val pending = PendingSave(LastRound(turnAtStart, modes, results), seatMs, aiMs, totalMs - seatMs - aiMs)
+        pendingSave = pending
+        return saveRound(pending)
+    }
+
+    /** Retried by tick on storage failure. Never re-run the engine for a resolved round. */
+    private fun saveRound(pending: PendingSave): RoundResult {
+        val (turnAtStart, modes, results) = pending.result
+        store.writeResult(pending.result)
         var saveBytes = 0
         val saveMs = timed { saveBytes = store.writeSave(game) }
         store.clearPlans()
+        lastResult = pending.result
 
         winningTeam = TeamRules.winningTeam(game, request.teams)
-        events = seats.keys.associateWith { s -> civ(s)?.notifications?.map { it.text }?.take(30).orEmpty() }
-        val timings = TurnTimings(turnAtStart, seatMs, aiMs, totalMs - seatMs - aiMs, saveMs, saveBytes)
+        updateEvents()
+        val timings = TurnTimings(turnAtStart, pending.seatMs, pending.aiMs, pending.turnMs, saveMs, saveBytes)
         val result = RoundResult(turnAtStart, timings, modes, results, winningTeam)
-        lastResult = result
         recordFrame(timings, modes)
 
         plans.clear()
         reasoning.clear()
         commits.clear()
+        pendingSave = null
         roundOpenedAt = System.currentTimeMillis()
         _turn.value = game.turns
         return result
     }
 
+    /**
+     * AI help for a seat that is still in the game. The engine's version may replace the current build of a threatened
+     * city and pay for unit upgrades; both are the player's to decide, so builds they set and their gold are put back.
+     */
+    private fun steward(civ: Civilization) {
+        val queues = civ.cities.map { it.cityConstructions }
+            .filter { it.currentConstructionIsUserSet && !it.isQueueEmptyOrIdle() }
+            .associateWith { it.constructionQueue.toList() }
+        val treasury = civ.gold.coerceAtLeast(0)
+        civ.addGold(-treasury)
+        try {
+            NextTurnAutomation.automateCivMoves(civ, tradeAndChangeState = false)
+        } finally {
+            civ.addGold(treasury)
+        }
+        for ((constructions, queue) in queues) if (constructions.constructionQueue != queue)
+            constructions.editQueue { clear(); addAll(queue) }
+    }
+
+    /** Notifications are part of the save, so this also works after a restart. */
+    private fun updateEvents() {
+        events = seats.keys.associateWith { s -> civ(s)?.notifications?.map { it.text }?.take(30).orEmpty() }
+    }
+
     /** Admin/bench: every seat leaves and the world runs [turns] rounds with no one waiting. */
     fun autoplay(turns: Int): List<RoundResult> {
+        requireSaved()
         seats.values.forEach { it.lastSeen = 0 }
         val out = ArrayList<RoundResult>()
-        repeat(turns.coerceIn(0, 1000)) { if (winningTeam == null) out += resolveRound() }
+        repeat(turns.coerceIn(0, 1000)) { if (winningTeam == null && !closed) out += resolveRound() }
         return out
     }
 
@@ -312,7 +417,7 @@ class GameHost private constructor(
 
     private fun recordFrame(timings: TurnTimings? = null, modes: Map<String, String> = emptyMap()) {
         val index = civOrder.withIndex().associate { it.value.civName to it.index }
-        frames += ReplayFrame(
+        val frame = ReplayFrame(
             turn = game.turns,
             owners = game.tileMap.tileList.map { t -> t.getOwner()?.let { index[it.civName] } ?: -1 },
             cities = civOrder.flatMap { c -> c.cities.map { CityMarker(it.location.x, it.location.y, it.name, index[c.civName]!!, it.population.population) } },
@@ -323,6 +428,8 @@ class GameHost private constructor(
             events = events.flatMap { (civ, list) -> list.map { "$civ: $it" } }.take(30),
             offline = modes.values.any { it == "AI" },
         )
+        frames += frame
+        store.appendFrame(frame)
     }
 
     fun replay(): ReplayData = ReplayData(
@@ -334,7 +441,7 @@ class GameHost private constructor(
             CivColor(c.civName, outer?.let { "#" + it.toString().take(6) } ?: "#888888",
                 inner?.let { "#" + it.toString().take(6) } ?: "#222222", c.isCityState)
         },
-        request.externalSeats,
+        seats.keys.toList(),
         frames,
     )
 }

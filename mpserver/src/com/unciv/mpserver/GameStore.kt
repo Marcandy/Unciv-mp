@@ -5,14 +5,18 @@ import com.unciv.logic.files.UncivFiles
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 /**
  * Durable state for one game, in data/games/<id>/:
- * - meta.json: request + seat tokens (written once)
+ * - meta.json: request + seat tokens (rewritten when a seat is given out)
  * - save.txt: the Unciv save at the start of the current round, replaced atomically after each resolution
+ * - result.json: what happened to every seat's orders in the last resolved round
+ * - frames.jsonl: one replay frame per round
+ * - closed: present once the host gave the game up; it is not restored any more
  * - plans.jsonl: intents and commits for the open round, fsynced before they are acknowledged
  *
  * Recovery = load save.txt, re-apply plans.jsonl entries for that turn. A crash mid-resolution
@@ -23,6 +27,8 @@ class GameStore(val dir: File) {
     private val metaFile = File(dir, "meta.json")
     private val saveFile = File(dir, "save.txt")
     private val plansFile = File(dir, "plans.jsonl")
+    private val resultFile = File(dir, "result.json")
+    private val framesFile = File(dir, "frames.jsonl")
 
     init { dir.mkdirs() }
 
@@ -40,6 +46,46 @@ class GameStore(val dir: File) {
             out.write((json.encodeToString(PlanLogEntry.serializer(), entry) + "\n").toByteArray())
             out.fd.sync()
         }
+    }
+
+    /** Written before the round's save: after a crash in between, its turn does not fit the save and it is ignored. */
+    fun writeResult(result: LastRound) = atomicWrite(resultFile, json.encodeToString(LastRound.serializer(), result))
+
+    fun readResult(gameTurn: Int): LastRound? = readable(resultFile) { json.decodeFromString(LastRound.serializer(), it.readText()) }
+        ?.takeIf { it.turn == gameTurn - 1 }
+
+    /** The save already advanced. Optional replay storage must never interrupt round cleanup. */
+    fun appendFrame(frame: ReplayFrame) {
+        try {
+            RandomAccessFile(framesFile, "rw").use { file ->
+                // A failed append can leave a partial line even without a server restart.
+                if (file.length() > 0) {
+                    file.seek(file.length() - 1)
+                    if (file.read() != '\n'.code) file.write('\n'.code)
+                }
+                file.write((json.encodeToString(ReplayFrame.serializer(), frame) + "\n").toByteArray())
+            }
+        } catch (e: IOException) {
+            System.err.println("Could not save replay frame ${frame.turn} in $dir: $e")
+        }
+    }
+
+    /** Frames up to [gameTurn]. The replay is not worth failing a restart for, so damaged lines are skipped. */
+    fun readFrames(gameTurn: Int): List<ReplayFrame> {
+        val lines = readable(framesFile) { it.readText() } ?: return emptyList()
+        return lines.lineSequence().filter { it.isNotBlank() }
+            .mapNotNull { runCatching { json.decodeFromString(ReplayFrame.serializer(), it) }.getOrNull() }
+            .filter { it.turn <= gameTurn }.associateBy { it.turn }.values.sortedBy { it.turn }
+    }
+
+    private fun <T> readable(file: File, read: (File) -> T): T? =
+        if (!file.exists()) null else runCatching { read(file) }.onFailure { println("Ignoring unreadable $file: $it") }.getOrNull()
+
+    fun markClosed() = atomicWrite(File(dir, CLOSED), "")
+
+    companion object {
+        private const val CLOSED = "closed"
+        fun isClosed(dir: File) = File(dir, CLOSED).exists()
     }
 
     /** Called after the next round's save is on disk; stale entries are also filtered by turn on load. */
