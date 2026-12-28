@@ -138,7 +138,7 @@ def main():
         ap.error("--policy claude requires ANTHROPIC_API_KEY")
 
     # Check the destination before starting a game. Publish only a complete replay.
-    output = Path(args.out)
+    output = Path(args.out).resolve()  # replace the target, preserving any output symlink
     if output.exists() and not output.is_file():
         ap.error("--out must name a file")
     output.parent.mkdir(parents=True, exist_ok=True)

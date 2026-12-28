@@ -50,6 +50,16 @@ class StrategistTest(unittest.TestCase):
         self.demo()
         self.assertEqual(1, json.loads(self.out.read_text())["savedTurn"])
 
+    def test_replacing_replay_keeps_relative_symlink_and_updates_target(self):
+        dest = self.out.parent / "archive" / "current.json"
+        dest.parent.mkdir()
+        dest.write_text("previous")
+        self.out.symlink_to(dest.relative_to(self.out.parent))
+        self.demo()
+        self.assertTrue(self.out.is_symlink())
+        self.assertEqual(1, json.loads(dest.read_text())["savedTurn"])
+        self.assertEqual([dest], list(dest.parent.iterdir()))
+
     def test_demo_leaves_before_export_by_default(self):
         def export(game_id):
             self.seat.presence.assert_called_once_with(False)

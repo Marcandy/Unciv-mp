@@ -31,11 +31,15 @@ past its previous deadline. The three-turn demo produced four frames and opened 
 way for another game after export. Eight invalid configurations never reached creation.
 The usual 80-turn example hid both the overshoot and continued play after export.
 
-Passed 14 agent, 6 viewer and 76 multiplayer tests, including a forced Gradle test rerun.
+Passed 15 agent, 6 viewer and 76 multiplayer tests, including a forced Gradle test rerun.
 Built the HTML replay from an output path with spaces. The 80-turn persona game had 15
 offline rounds. No external models, full core suite, mobile or desktop build. Force-kill
 or network loss can still leave a seat present until timeout. The close flag ends the
 whole demo game and is off by default.
+
+Review of [PR #8](https://github.com/Marcandy/Unciv-mp/pull/8) found that replacing a
+symbolic link left its target stale. A relative-link test failed on the first PR commit.
+Resolve the target before choosing the temporary directory and replacing the file.
 
 ### Cycle 9, 2026-12-27
 
