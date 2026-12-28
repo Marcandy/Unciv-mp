@@ -12,11 +12,13 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 import urllib.request
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
-from client import Conflict, Seat, create_game, autoplay, replay  # noqa: E402
+from client import Conflict, Seat, autoplay, close_game, create_game, replay  # noqa: E402
 
 ORDERS_TOOL = {
     "name": "submit_orders",
@@ -115,29 +117,80 @@ def orders_to_intents(orders):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument("--turns", type=int, default=60)
     ap.add_argument("--every", type=int, default=3, help="consult the strategist every N turns")
     ap.add_argument("--offline-at", type=int, default=0, help="go OFFLINE at this turn for --offline-turns (never-wait demo)")
     ap.add_argument("--offline-turns", type=int, default=10)
-    ap.add_argument("--policy", default="claude" if os.environ.get("ANTHROPIC_API_KEY") else "persona")
+    ap.add_argument("--policy", choices=("claude", "persona"),
+                    default="claude" if os.environ.get("ANTHROPIC_API_KEY") else "persona")
     ap.add_argument("--out", default="replay.json")
+    ap.add_argument("--close-on-success", action="store_true",
+                    help="close this demo game after saving its replay so the server can host another game")
     args = ap.parse_args()
+    if args.turns < 0 or args.offline_at < 0:
+        ap.error("--turns and --offline-at must be non-negative")
+    if args.every < 1:
+        ap.error("--every must be positive")
+    if not 1 <= args.offline_turns <= 1000:
+        ap.error("--offline-turns must be between 1 and 1000")
+    if args.policy == "claude" and not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        ap.error("--policy claude requires ANTHROPIC_API_KEY")
 
-    policy = claude_policy if args.policy == "claude" else persona_policy
+    # Check the destination before starting a game. Publish only a complete replay.
+    output = Path(args.out).resolve()  # replace the target, preserving any output symlink
+    if output.exists() and not output.is_file():
+        ap.error("--out must name a file")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False)
+    try:
+        with stream:
+            game_id = play(args)
+            data = replay(game_id)
+            data["policy"] = args.policy
+            json.dump(data, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(stream.name, output)
+    finally:
+        Path(stream.name).unlink(missing_ok=True)
+    print("replay written to", output)
+    if args.close_on_success:
+        close_game(game_id)
+        print("closed demo game", game_id)
+
+
+def play(args):
     g = create_game(mapSize="Large", externalSeats=["Rome"], seed=7, difficulty="Prince")  # default 8v8 teams
     seat = Seat(g["gameId"], "Rome", g["Rome"])
-    print(f"game {g['gameId']} policy={args.policy}", flush=True)
+    try:
+        print(f"game {g['gameId']} policy={args.policy}", flush=True)
+        play_turns(args, seat)
+    finally:
+        # Stop the heartbeat before exporting. Preserve the original error if the server went away.
+        try:
+            seat.presence(False)
+        except (OSError, RuntimeError) as err:
+            print(f"Could not leave Rome in {g['gameId']}: {err}", file=sys.stderr)
+    return g["gameId"]
 
+
+def play_turns(args, seat):
+    policy = claude_policy if args.policy == "claude" else persona_policy
     turn = 0
     while turn < args.turns:
         try:
             if args.offline_at and turn == args.offline_at:
-                print(f"turn {turn}: Rome goes OFFLINE for {args.offline_turns} turns, world keeps playing", flush=True)
-                for r in autoplay(g["gameId"], args.offline_turns, expected_turn=turn):
+                count = min(args.offline_turns, args.turns - turn)
+                print(f"turn {turn}: Rome goes OFFLINE until turn {turn + count}", flush=True)
+                for r in autoplay(seat.game_id, count, expected_turn=turn):
                     print(f"  turn {r['turn']} (AI played Rome) ai={r['timings']['aiMs']}ms", flush=True)
-                seat.presence(True)
-                turn = seat.view()["turn"]
+                    if r.get("winningTeam"):
+                        print("winner:", r["winningTeam"])
+                        return
+                if turn + count == args.turns:
+                    break
+                turn = seat.view()["turn"]  # fetching the new view also brings Rome back online
                 continue
             if turn % args.every == 0:
                 view = seat.view()
@@ -170,12 +223,6 @@ def main():
         if r.get("winningTeam"):
             print("winner:", r["winningTeam"])
             break
-
-    data = replay(g["gameId"])
-    data["policy"] = args.policy
-    with open(args.out, "w") as f:
-        json.dump(data, f)
-    print("replay written to", args.out)
 
 
 if __name__ == "__main__":

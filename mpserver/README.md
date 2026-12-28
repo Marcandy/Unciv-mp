@@ -139,6 +139,25 @@ both the current format and the original recording in `mpserver/viewer/replay.ht
 
 ## Agents (not part of the MVP)
 
+For a repeatable local demo, start the server and set the same `MP_ADMIN_TOKEN` in
+the client shell. From the repository root, run
+
+```bash
+python3 mpserver/agents/strategist.py --policy persona --turns 80 --offline-at 40 --offline-turns 15 --out mpserver/replay.json --close-on-success
+```
+
+The strategist leaves Rome when it finishes or is interrupted. With no other players
+present, the game pauses. By default it stays on the server. Use `--close-on-success`
+only for a disposable demo. It closes the whole game after the replay is written,
+freeing the server for another run. Failed exports leave the game available for recovery.
+The client creates missing output folders and replaces an existing replay only after
+writing a complete file.
+
+Use `--every` with a positive decision interval. A zero `--offline-at` disables
+the absence. Otherwise the AI plays up to `--offline-turns` rounds (1–1000),
+stopping at the requested final turn or victory. Use full option names.
+`--policy claude` requires `ANTHROPIC_API_KEY`. The persona demo makes no model calls.
+
 `agents/strategist.py` and `agents/mcp_server.py` still work against this API (they need `MP_ADMIN_TOKEN`
 to create a game). The strategist sends the viewed turn with orders and commits. If the timer beats it,
 it drops the stale request and resumes on the current turn. MCP callers should pass the turn from the

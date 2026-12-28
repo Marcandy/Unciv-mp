@@ -2,15 +2,44 @@
 
 ## Current checkpoint
 
-Cycle 9 verified on `top-four/multiplayer-round-guards` from clean `master` at `572d3cdb3`.
-27 outcomes across nine cycles. Check the [cycle PR](https://github.com/Marcandy/Unciv-mp/pulls?q=is%3Apr+head%3Atop-four%2Fmultiplayer-round-guards) before resuming.
-[PR #6](https://github.com/Marcandy/Unciv-mp/pull/6) merged. HB-1 and HB-2 still await the owner.
+Cycle 10 verified on `top-four/strategist-demo` from clean `master` at `bbd16f4f5`.
+31 outcomes across ten cycles. Check the [cycle PR](https://github.com/Marcandy/Unciv-mp/pulls?q=is%3Apr+head%3Atop-four%2Fstrategist-demo) before resuming.
+[PR #7](https://github.com/Marcandy/Unciv-mp/pull/7) merged. HB-1 and HB-2 still await the owner.
 Local delivery evidence is in mpserver/DEV-DIARY.md.
 
 C items, not built: "cannot build X now" does not say the queue is full; a malformed request body gets a vague 400; the brief does not say
 who won (the summary does); `strategist.py` still offers war declarations and does not use the new orders.
 
 ## History
+
+### Cycle 10, 2026-12-27
+
+Baseline green. Ranked from scratch games using the strategist CLI. Only the demo client changes.
+
+| Snapshot | Tier | Evidence, boundary and control |
+| --- | --- | --- |
+| c10-1 | A | Interrupting JSON output truncated a previous replay. Write beside the destination and replace only on success. Check nested paths, failed writes and a normal replacement. |
+| c10-2 | A | Rome stayed present after exit. Turn 6 became 7 and the next demo got 409. Leave on exit, including errors. Keep the game by default and offer explicit closure only after export. Never close an unrelated game. |
+| c10-3 | A | A four-turn absence at turn 2 took a three-turn game to 6. Bound autoplay by remaining turns and verify a normal return to play. |
+| c10-4 | B | Zero decision interval and missing model key left a new game occupying the only slot. A misspelled policy silently ran persona. Validate before creating a game and keep offline persona usable without a key. |
+
+HB-2 and HB-1 await owner choices. Revert the client change as a unit to roll back.
+
+Each outcome failed against its own snapshot. An injected write failure preserved the
+old JSON after the fix. Two opt-in demos ran back to back. A default run stayed at turn 2
+past its previous deadline. The three-turn demo produced four frames and opened the
+way for another game after export. Eight invalid configurations never reached creation.
+The usual 80-turn example hid both the overshoot and continued play after export.
+
+Passed 15 agent, 6 viewer and 76 multiplayer tests, including a forced Gradle test rerun.
+Built the HTML replay from an output path with spaces. The 80-turn persona game had 15
+offline rounds. No external models, full core suite, mobile or desktop build. Force-kill
+or network loss can still leave a seat present until timeout. The close flag ends the
+whole demo game and is off by default.
+
+Review of [PR #8](https://github.com/Marcandy/Unciv-mp/pull/8) found that replacing a
+symbolic link left its target stale. A relative-link test failed on the first PR commit.
+Resolve the target before choosing the temporary directory and replacing the file.
 
 ### Cycle 9, 2026-12-27
 
