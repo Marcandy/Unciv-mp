@@ -115,7 +115,7 @@ class GameHost private constructor(
             host.frames += store.readFrames(game.turns)
             if (game.turns > 0) host.updateEvents()
             for (entry in planLog) {
-                entry.batch?.let { host.bufferBatch(it) }
+                entry.batch?.let { host.bufferBatch(IntentValidator.forPlan(it)) }
                 entry.commit?.let { host.commits[it.civ] = it }
             }
             // A seat given out after the last save is still an AI civ in that save
@@ -236,8 +236,9 @@ class GameHost private constructor(
         val kept = if (batch.replace) 0 else plans[batch.civ].orEmpty().sumOf { it.size }
         require(batch.intents.size + kept <= MAX_PLAN) { "plan larger than $MAX_PLAN intents" }
         // Durable before acknowledged: a crash re-applies it on restore.
-        store.appendPlan(PlanLogEntry(game.turns, batch = batch))
-        val results = bufferBatch(batch, civ)
+        val plan = IntentValidator.forPlan(batch)
+        store.appendPlan(PlanLogEntry(game.turns, batch = plan))
+        val results = bufferBatch(plan, civ)
         return IntentBatchResult(game.turns, results, revision(batch.civ))
     }
 
@@ -425,11 +426,15 @@ class GameHost private constructor(
     }
 
     /** Admin/bench: every seat leaves and the world runs [turns] rounds with no one waiting. */
-    fun autoplay(turns: Int): List<RoundResult> {
-        requireSaved()
+    fun autoplay(turns: Int, expectedTurn: Int? = null): List<RoundResult> {
+        require(expectedTurn == null || expectedTurn >= 0) { "expectedTurn must be non-negative" }
+        checkTurn(expectedTurn)
+        require(turns in 1..1000) { "turns must be 1-1000" }
+        check(!closed && winningTeam == null) { "game is over" }
         seats.values.forEach { it.lastSeen = 0 }
+        paused = true
         val out = ArrayList<RoundResult>()
-        repeat(turns.coerceIn(0, 1000)) { if (winningTeam == null && !closed) out += resolveRound() }
+        repeat(turns) { if (winningTeam == null) out += resolveRound() }
         return out
     }
 

@@ -50,7 +50,11 @@ the host, the next can be created. On boot it restores the latest game that was 
 | `foundCity` | `unit` | Where the settler stands |
 | `upgrade` | `unit` | Pays gold, in own territory; see `units[].upgradeTo` and `upgradeCost` |
 | `hold` | `unit` | Stay put this round (military units fortify) |
-| `note` | `text` | |
+| `note` | `text` | Private to the seat. Does not issue a unit order. |
+
+Only the fields listed for each supported action enter the plan. For example, a
+`unit` left on a note cannot stop a settler, and `text` left on a research order
+does not appear in teammate views or new replay frames.
 
 A later batch in the same round is a newer decision: its builds go in front and its research replaces the rest.
 Buying a queued item removes its first entry. The remaining builds in that batch still go ahead of older orders.
@@ -63,6 +67,9 @@ same orders in one batch would put Worker first. Leave an unchanged plan in plac
 The seat's `me.researchQueue` and `cities[].buildQueue` list the current item first, followed by
 the rest in order. These queues reflect resolved rounds. Pending orders stay in `plan` until resolution.
 Teammates see each other's open orders in `teamPlans`, except notes.
+Each explored tile lists the name and owner of every unit in sight in `visibleUnits`.
+This includes escorted civilians. Tiles under fog have an empty list. The original
+`unit` and `unitOwner` fields still describe the first visible unit.
 With `delegateRest`, the AI leaves units alone that had an order this round, keeps builds the player set, and spends
 no gold (it picks builds only in cities the player left to it). Results are private: each seat reads
 its own in the view's `lastOrders` (also in the brief).
@@ -112,7 +119,7 @@ shared vision, starting positions grouped by team, open borders between teammate
 | POST | `/games/{id}/presence/{civ}?present=false` | seat | Leave: the AI plays the seat from now on |
 | POST | `/games/{id}/seats/{civ}` | admin | New token for a seat (the old one stops working), or hand an AI civ to a late joiner |
 | POST | `/games/{id}/close` | admin | Give up the running game; its files stay, but it is not restored |
-| POST | `/games/{id}/autoplay?turns=N` | admin | Every seat leaves; the world plays N rounds |
+| POST | `/games/{id}/autoplay?turns=N` | admin | Every seat leaves. Play up to N rounds, stopping at victory, then pause. Supply one integer from 1 to 1000. Invalid or missing counts return 400 without affecting players. |
 | GET | `/games/{id}/replay` | admin | Full-map replay frames for `viewer/` |
 
 ## Replay viewer
@@ -150,6 +157,12 @@ Note that agents running on the server host can read `data/games/*/save.txt`.
 5. Measure a 16-civ map on a mid-range Android phone (client apply time per round).
 
 ## Round reliability and client retries
+
+Hosts can guard autoplay with `/autoplay?turns=2&expectedTurn=12` (Python
+`autoplay(game_id, 2, expected_turn=12)`). Reuse the starting turn if the reply is lost.
+If any rounds have advanced, the server returns 409 before disconnecting anyone. Read
+the current turn before deciding how many rounds remain, especially after a save error.
+Without this optional guard, each successful request advances the game again.
 
 Send `expectedTurn` (the turn from the planning view) with `IntentBatch` and
 `CommitRequest`. A mismatched turn returns HTTP 409 before persisting the request;

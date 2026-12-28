@@ -17,6 +17,22 @@ import com.unciv.models.stats.Stat
  */
 object IntentValidator {
 
+    /** A client may reuse a form across order types. Only fields for the selected action
+     * may influence other units or appear in shared plans and replays. */
+    fun forPlan(batch: IntentBatch): IntentBatch = batch.copy(intents = batch.intents.map { order ->
+        with(order) {
+            when (type) {
+                "research" -> Intent(type, tech = tech)
+                "build", "buy" -> Intent(type, city = city, item = item)
+                "policy" -> Intent(type, policy = policy)
+                "move", "attack" -> Intent(type, unit = unit, x = x, y = y)
+                "hold", "foundCity", "upgrade" -> Intent(type, unit = unit)
+                "note" -> Intent(type, text = text)
+                else -> order // unsupported types are rejected by check
+            }
+        }
+    })
+
     /** Null when the intent is acceptable right now, otherwise the reason it is not. Never mutates. */
     fun check(civ: Civilization, intent: Intent): String? {
         val ruleset = civ.gameInfo.ruleset

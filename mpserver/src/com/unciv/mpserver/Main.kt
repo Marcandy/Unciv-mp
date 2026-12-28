@@ -263,8 +263,14 @@ fun main(args: Array<String>) {
             post("/games/{id}/autoplay") {
                 if (!call.isAdmin()) return@post
                 val host = call.host() ?: return@post
-                val turns = call.request.queryParameters["turns"]?.toIntOrNull() ?: 10
-                call.onGame { host.autoplay(turns) }
+                val turns = call.request.queryParameters.getAll("turns")?.singleOrNull()?.toIntOrNull()
+                val expected = call.request.queryParameters.getAll("expectedTurn")
+                call.onGame {
+                    val expectedTurn = expected?.let {
+                        requireNotNull(it.singleOrNull()?.toIntOrNull()) { "supply one integer expectedTurn parameter" }
+                    }
+                    host.autoplay(requireNotNull(turns) { "supply one integer turns parameter" }, expectedTurn)
+                }
             }
 
             get("/games/{id}/replay") {

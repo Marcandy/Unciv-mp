@@ -30,6 +30,42 @@ class RoundTest {
             randomLeaders = false), dataDir
     )
 
+    @Test fun invalidAutoplayCannotDisconnectPlayersOrConsumeOrders() {
+        val host = newHost()
+        host.touch("America")
+        host.submitIntents(IntentBatch("America", listOf(Intent("research", tech = "Mining"))))
+        val before = host.summary()
+        for (turns in listOf(0, -1, 1001)) {
+            assertThrows(IllegalArgumentException::class.java) { host.autoplay(turns) }
+            assertEquals(before, host.summary())
+            assertEquals("Mining", host.view("America").plan.single().tech)
+        }
+    }
+
+    @Test fun retryingAutoplayAfterRestartPreservesTheNextPlan() {
+        val host = newHost()
+        assertEquals(2, host.autoplay(2, expectedTurn = 0).size)
+        host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "next"))))
+        val again = GameHost.restore(File(dataDir, "t"))!!
+        again.touch("America")
+        val before = again.summary()
+        assertThrows(IllegalStateException::class.java) { again.autoplay(2, expectedTurn = 0) }
+        assertEquals(before, again.summary())
+        assertEquals("next", again.view("America").plan.single().text)
+        assertEquals(2, again.autoplay(1, expectedTurn = 2).single().turn)
+        assertEquals(3, again.autoplay(1).single().turn)
+    }
+
+    @Test fun autoplayPausesTheNewRoundImmediatelyUntilSomeoneReturns() {
+        val host = newHost()
+        host.touch("America")
+        assertEquals(listOf(0, 1), host.autoplay(2).map { it.turn })
+        assertEquals(2, host.summary().turn)
+        assertNull(host.deadline())
+        host.touch("America", 5000L)
+        assertEquals(17000L, host.deadline())
+    }
+
     @Test fun teamsArePermanentAlliesAndEnemies() {
         val host = newHost()
         val america = host.civ("America")!!

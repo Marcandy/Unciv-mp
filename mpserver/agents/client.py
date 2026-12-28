@@ -79,8 +79,12 @@ def close_game(game_id):
     return _req("POST", f"/games/{game_id}/close", {}, admin=True)
 
 
-def autoplay(game_id, turns):
-    return _req("POST", f"/games/{game_id}/autoplay?turns={turns}", {}, admin=True)
+def autoplay(game_id, turns, expected_turn=None):
+    """Use the same starting turn on retries to avoid advancing twice."""
+    params = {"turns": turns}
+    if expected_turn is not None:
+        params["expectedTurn"] = expected_turn
+    return _req("POST", f"/games/{game_id}/autoplay?{urllib.parse.urlencode(params)}", {}, admin=True)
 
 
 def replay(game_id):

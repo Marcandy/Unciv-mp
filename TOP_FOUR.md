@@ -2,15 +2,40 @@
 
 ## Current checkpoint
 
-Cycle 8 verified on `top-four/plan-recovery` from clean `master` at `d947f1fb4`.
-23 outcomes across eight cycles. Check the branch's [pull request](https://github.com/Marcandy/Unciv-mp/pulls?q=is%3Apr+head%3Atop-four%2Fplan-recovery) for merge state.
-[PR #5](https://github.com/Marcandy/Unciv-mp/pull/5) merged. HB-1 and HB-2 still await the owner.
+Cycle 9 verified on `top-four/multiplayer-round-guards` from clean `master` at `572d3cdb3`.
+27 outcomes across nine cycles. Check the [cycle PR](https://github.com/Marcandy/Unciv-mp/pulls?q=is%3Apr+head%3Atop-four%2Fmultiplayer-round-guards) before resuming.
+[PR #6](https://github.com/Marcandy/Unciv-mp/pull/6) merged. HB-1 and HB-2 still await the owner.
 Local delivery evidence is in mpserver/DEV-DIARY.md.
 
 C items, not built: "cannot build X now" does not say the queue is full; a malformed request body gets a vague 400; the brief does not say
 who won (the summary does); `strategist.py` still offers war declarations and does not use the new orders.
 
 ## History
+
+### Cycle 9, 2026-12-27
+
+Live Tiny games on master, baseline green. In order of impact and evidence below.
+
+| Snapshot | Tier | Failure, proposed boundary and control |
+| --- | --- | --- |
+| c9-1 | A | Autoplay with `turns=two` advanced ten rounds. Zero and negative counts disconnected players. Require one explicit count in 1–1000 before changing presence. Check normal offline play and paused timer. |
+| c9-2 | A | Two requests for two rounds from turn zero reached turn four. Check optional expectedTurn on the game thread before leaving seats. Verify retry, stale after restart and intentional consecutive advances. |
+| c9-3 | A | A note carrying the settler id stopped AI founding. A research order carried stray private text into an ally's brief. Retain only the fields used by each accepted action, including on journal restore. Compare a real hold and a private note. |
+| c9-4 | A | England saw a Warrior and Settler on one tile. America saw the shared tile but counted only the Warrior. Include every unit allowed by the engine view, keep the first-unit fields and verify fog. |
+
+HB-2 (more player orders) and HB-1 (team communication) still require owner decisions.
+Use existing validators, DTOs and clients. Roll back server and client together. No engine save changes.
+
+Six regression tests. Five failed on the old code. The new autoplay argument was tested
+before and after over HTTP. After restart, the old retry consumed the next plan on turns
+2 and 3. Now it conflicts at turn 2 with Mining intact. Eight bad count cases preserved
+the plan and presence. Note and research allowed Washington to be founded, hold prevented it.
+The manual vision test counted both units and hid both under fog. With AI movement, the live
+brief correctly counted a third unit, a city-state Spearman. The city-state name varies.
+
+Passed 76 multiplayer, 3 Python and 6 viewer tests plus an 80-turn persona game including
+15 offline turns. No full core, mobile, desktop or external model run. Autoplay now requires
+an explicit count. Retry protection requires expectedTurn. Historical replay files stay as written.
 
 ### Cycle 8, 2026-12-27
 

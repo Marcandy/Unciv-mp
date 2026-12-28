@@ -534,6 +534,61 @@ class OrdersTest {
 
     // ---- Team ----
 
+    @Test fun aNoteAboutASettlerDoesNotTellItToHold() {
+        val host = newHost("America")
+        val settler = host.civ("America")!!.units.getCivUnits().single { it.name == "Settler" }
+        order(host, "America", """{"type":"note","text":"expand","unit":${settler.id}}""")
+        host.commit(CommitRequest("America"))
+        assertEquals(listOf("Washington"), host.view("America").cities.map { it.name })
+        assertEquals(Intent("note", text = "expand"), host.view("America").lastOrders.single().intent)
+    }
+
+    @Test fun onlyActionFieldsReachTeammatesAndReplaysEvenFromOldJournals() {
+        val host = newHost("America", "England")
+        val research = """{"type":"research","tech":"Mining","text":"private memo","unit":17,"city":"old selection"}"""
+        order(host, "America", research)
+        val expected = Intent("research", tech = "Mining")
+        assertEquals(listOf(expected), host.view("England").teamPlans["America"])
+        val journal = java.io.File(dataDir, "o/plans.jsonl")
+        journal.writeText("""{"turn":0,"batch":{"civ":"America","intents":[$research]}}""" + "\n")
+        val again = restored()
+        assertFalse("private memo" in again.brief("England"))
+        assertEquals(listOf(expected), again.view("England").teamPlans["America"])
+        again.touch("America")
+        again.commit(CommitRequest("America"))
+        assertFalse("private memo" in again.replay().frames.last().agentDecisions.toString())
+        assertEquals(expected, again.view("America").lastOrders.single().intent)
+    }
+
+    @Test fun sharedVisionShowsBothTheEscortAndSettlerButFogHidesBoth() {
+        val host = newHost("America", "England")
+        host.commit(CommitRequest("England", delegateRest = false))
+        host.commit(CommitRequest("America", delegateRest = false))
+        val england = host.civ("England")!!
+        val tile = england.units.getCivUnits().first { it.name == "Settler" }.getTile()
+        val at = tile.position
+        assertTrue(tile.getUnits().any { it.name == "Warrior" })
+        val germany = host.civ("Germany")!!
+        assertFalse(tile.isVisible(germany))
+        tile.setExplored(germany, true)
+        fun seenBy(civ: String) = host.view(civ).tiles.single { it.x == at.x && it.y == at.y }
+        val fog = seenBy("Germany")
+        assertFalse(fog.visible)
+        assertFalse(Json.encodeToString(TileDto.serializer(), fog).contains("Settler"))
+        assertFalse(Json.encodeToString(TileDto.serializer(), fog).contains("Warrior"))
+
+        val seen = seenBy("America")
+        assertTrue(seen.visible)
+        assertEquals("England", seen.unitOwner)
+        assertEquals("Warrior", seen.unit)
+        val brief = host.brief("America")
+        assertTrue("England Warrior at (${at.x},${at.y})" in brief)
+        assertTrue("missing escorted settler", "England Settler at (${at.x},${at.y})" in brief)
+        assertTrue("Foreign units in sight: 2." in brief)
+        val wire = Json.encodeToString(TileDto.serializer(), seen)
+        assertTrue("visibleUnits" in wire && "Settler" in wire)
+    }
+
     @Test fun teammatesSeeEachOthersPlansAndTheEnemyDoesNot() {
         val host = newHost("America", "England", "Germany")
         submitJson(host, """{"civ":"America","intents":[{"type":"research","tech":"Mining"},{"type":"note","text":"my secret"}]}""")
