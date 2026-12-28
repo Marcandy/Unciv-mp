@@ -2,14 +2,36 @@
 
 ## Current checkpoint
 
-Cycle 7 verified on `top-four/replay-accuracy` from clean `master` at `46b5d536b`.
-20 outcomes across seven cycles. HB-1 and HB-2 still await the owner.
-Check [PR #5](https://github.com/Marcandy/Unciv-mp/pull/5) for merge state before resuming. Local delivery evidence is in mpserver/DEV-DIARY.md.
+Cycle 8 verified on `top-four/plan-recovery` from clean `master` at `d947f1fb4`.
+23 outcomes across eight cycles. Check the branch's [pull request](https://github.com/Marcandy/Unciv-mp/pulls?q=is%3Apr+head%3Atop-four%2Fplan-recovery) for merge state.
+[PR #5](https://github.com/Marcandy/Unciv-mp/pull/5) merged. HB-1 and HB-2 still await the owner.
+Local delivery evidence is in mpserver/DEV-DIARY.md.
 
 C items, not built: "cannot build X now" does not say the queue is full; a malformed request body gets a vague 400; the brief does not say
 who won (the summary does); `strategist.py` still offers war declarations and does not use the new orders.
 
 ## History
+
+### Cycle 8, 2026-12-27
+
+Ranked from live Tiny games on master. Baseline passed. Use the existing journal and optional
+fields so old plans and clients work. No engine or save changes. Revert client and server together.
+
+| Snapshot | Tier | Evidence, decision and control |
+| --- | --- | --- |
+| c8-1 | A | Repeating a POST queued two Scouts. A stale replacement lost a Worker. Identical units can be intentional, so guard submit and commit by turn and optional seat revision. Count journaled batches even after replacement. Verify restart, legacy repeats and fresh edits. |
+| c8-2 | A | A second commit disabling AI got success but AI founded Washington. Keep first commit final, reject conflicting retries and show the choice even for empty plans. Exact retries must still work after restart. |
+| c8-3 | B | Separate Worker and Scout batches looked identical to a single batch in the view but built in reverse order. Keep the flat list for compatibility and show accepted batches in the owner's view and brief. Verify resolved queues, replacement and privacy. |
+
+HB-2 (more unit actions) and HB-1 (team messages) remain blocked on product decisions.
+Each pair of new tests failed against its own snapshot and passed with the change.
+70 multiplayer, 3 Python and 6 viewer tests passed. Live HTTP testing raced four copies of
+one guarded request. One succeeded. Three conflicted. A stale clear and commit also conflicted.
+Two restarts preserved the separate batches, Scout priority and manual commitment.
+A blocked save recovered exactly once. A separate two-seat game completed 40 rounds.
+Testing only one submission per turn missed the priority ambiguity and same-turn races.
+Clients must pass both guards to detect stale edits. The view repeats accepted orders to
+preserve the original flat list. No full core, Android, desktop, external MCP or model run.
 
 ### Cycle 7, 2026-12-27
 

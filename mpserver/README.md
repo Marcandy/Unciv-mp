@@ -56,6 +56,10 @@ A later batch in the same round is a newer decision: its builds go in front and 
 Buying a queued item removes its first entry. The remaining builds in that batch still go ahead of older orders.
 Until it commits, a seat can start over with `"replace": true` in the batch (no intents = empty plan). The view shows the
 open round's `plan` and `committed`, so a reopened client can pick up where it was.
+Use `planBatches` to see the accepted orders grouped by submission, oldest first.
+Empty and rejected groups are omitted. The flat `plan` alone loses priority information.
+For example, separate Worker then Scout submissions put Scout first. Resending the
+same orders in one batch would put Worker first. Leave an unchanged plan in place.
 The seat's `me.researchQueue` and `cities[].buildQueue` list the current item first, followed by
 the rest in order. These queues reflect resolved rounds. Pending orders stay in `plan` until resolution.
 Teammates see each other's open orders in `teamPlans`, except notes.
@@ -151,6 +155,18 @@ Send `expectedTurn` (the turn from the planning view) with `IntentBatch` and
 `CommitRequest`. A mismatched turn returns HTTP 409 before persisting the request;
 refresh the view and re-plan. The field is optional for legacy clients. Python callers
 can pass `expected_turn=turn` to `Seat.submit` and `Seat.end_turn`.
+
+To guard against a lost reply or edits from a second device, also send `expectedRevision`
+(Python `expected_revision`) with both calls. Start with `planRevision` from your view.
+Use the new revision from each submission for the next edit or commit. It starts at zero
+per seat each turn and advances once per recorded batch, even a clear or an all-rejected
+batch. After a timeout, retry with the **same** turn and revision. On 409, read the view
+and reconcile before sending more orders. Omitting the revision allows repeated orders as before.
+
+The first commit locks in `delegateRest`. While waiting for other players, check
+`committedDelegateRest` in your view (null before commitment). Retrying with the same
+choice is safe for that turn. A conflicting choice returns HTTP 409 and leaves the first
+commit intact.
 
 A living seat's first authenticated request starts a paused round's timer. Further
 heartbeats do not extend it. Eliminated seats can read their views but cannot submit

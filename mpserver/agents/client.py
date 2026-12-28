@@ -44,14 +44,17 @@ class Seat:
     def view(self):
         return _req("GET", f"/games/{self.game_id}/view/{self.civ_path}", token=self.token)
 
-    def submit(self, intents, reasoning=None, expected_turn=None, replace=False):
-        """Plan against expected_turn from the view; a stale snapshot returns HTTP 409. replace drops this round's earlier plan."""
+    def submit(self, intents, reasoning=None, expected_turn=None, replace=False, expected_revision=None):
+        """Send the view's turn and planRevision to reject stale edits. replace drops the earlier plan."""
         return _req("POST", f"/games/{self.game_id}/intents",
-                    {"civ": self.civ, "intents": intents, "reasoning": reasoning, "expectedTurn": expected_turn, "replace": replace}, token=self.token)
+                    {"civ": self.civ, "intents": intents, "reasoning": reasoning, "expectedTurn": expected_turn,
+                     "replace": replace, "expectedRevision": expected_revision}, token=self.token)
 
-    def end_turn(self, delegate_rest=True, expected_turn=None):
-        """Commit the viewed expected_turn; `round` is set when this commit seals it."""
-        return _req("POST", f"/games/{self.game_id}/commit", {"civ": self.civ, "delegateRest": delegate_rest, "expectedTurn": expected_turn}, token=self.token)
+    def end_turn(self, delegate_rest=True, expected_turn=None, expected_revision=None):
+        """Commit the planRevision from the last submission or view. A sealing commit returns the round."""
+        return _req("POST", f"/games/{self.game_id}/commit",
+                    {"civ": self.civ, "delegateRest": delegate_rest, "expectedTurn": expected_turn,
+                     "expectedRevision": expected_revision}, token=self.token)
 
     def wait(self, after):
         """Long-poll until the game passes turn `after`; doubles as this seat's heartbeat."""

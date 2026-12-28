@@ -56,6 +56,7 @@ class GameHost private constructor(
         private set
     /** Accepted intents per seat, one list per submitted batch: order matters within a batch (see [IntentValidator.applyPlan]). */
     private val plans = HashMap<String, MutableList<List<Intent>>>()
+    private val planRevisions = HashMap<String, Int>()
     private val reasoning = HashMap<String, String>()
     private val commits = HashMap<String, CommitRequest>()
     private var roundOpenedAt = System.currentTimeMillis()
@@ -182,12 +183,22 @@ class GameHost private constructor(
         }
     }
 
+    private fun revision(seat: String) = planRevisions[seat] ?: 0
+
+    private fun checkRevision(seat: String, turn: Int?, expected: Int?) {
+        if (expected == null) return
+        require(turn != null) { "expectedRevision requires expectedTurn" }
+        check(expected == revision(seat)) { "plan changed this turn, refresh your view" }
+    }
+
     fun view(civName: String): CivViewDto {
         requireSaved()
+        val batches = plans[civName].orEmpty().toList()
         return MaskedView.build(game, civ(civName) ?: error("Unknown civ $civName")) { TeamRules.teamOf(request.teams, it) }
             .copy(lastOrders = lastResult?.intentResults?.get(civName).orEmpty(), lastMode = lastResult?.seatModes?.get(civName),
-                plan = plans[civName].orEmpty().flatten(), committed = civName in commits,
-                teamPlans = teamPlans(civName))
+                plan = batches.flatten(), planBatches = batches, committed = civName in commits,
+                teamPlans = teamPlans(civName), planRevision = revision(civName),
+                committedDelegateRest = commits[civName]?.delegateRest)
     }
 
     private fun teamPlans(civName: String): Map<String, List<Intent>> {
@@ -221,11 +232,13 @@ class GameHost private constructor(
         check(winningTeam == null && !closed) { "game is over" }
         check(civ.isAlive()) { "${batch.civ} is eliminated" }
         check(batch.civ !in commits) { "${batch.civ} already committed turn ${game.turns}" }
+        checkRevision(batch.civ, batch.expectedTurn, batch.expectedRevision)
         val kept = if (batch.replace) 0 else plans[batch.civ].orEmpty().sumOf { it.size }
         require(batch.intents.size + kept <= MAX_PLAN) { "plan larger than $MAX_PLAN intents" }
         // Durable before acknowledged: a crash re-applies it on restore.
         store.appendPlan(PlanLogEntry(game.turns, batch = batch))
-        return IntentBatchResult(game.turns, bufferBatch(batch, civ))
+        val results = bufferBatch(batch, civ)
+        return IntentBatchResult(game.turns, results, revision(batch.civ))
     }
 
     private fun bufferBatch(batch: IntentBatch, civ: Civilization = civ(batch.civ)!!): List<IntentResult> {
@@ -234,8 +247,11 @@ class GameHost private constructor(
             IntentResult(intent, problem == null, problem ?: "planned for turn ${game.turns}")
         }
         if (batch.replace) { plans.remove(batch.civ); reasoning.remove(batch.civ) }
-        plans.getOrPut(batch.civ) { ArrayList() } += listOf(results.filter { it.accepted }.map { it.intent })
+        val accepted = results.filter { it.accepted }.map { it.intent }
+        if (accepted.isNotEmpty()) plans.getOrPut(batch.civ) { ArrayList() }.add(accepted)
         batch.reasoning?.let { reasoning[batch.civ] = it.take(IntentValidator.MAX_NOTE) }
+        // Restore also calls bufferBatch. Replacing a plan must never make an old revision valid again.
+        planRevisions[batch.civ] = revision(batch.civ) + 1
         return results
     }
 
@@ -244,9 +260,15 @@ class GameHost private constructor(
         require(req.civ in seats) { "${req.civ} is not an external seat" }
         check(winningTeam == null && !closed) { "game is over" }
         check(civ(req.civ)?.isAlive() == true) { "${req.civ} is eliminated" }
-        if (req.civ !in commits) {
+        checkRevision(req.civ, req.expectedTurn, req.expectedRevision)
+        val previous = commits[req.civ]
+        if (previous == null) {
             store.appendPlan(PlanLogEntry(game.turns, commit = req))
             commits[req.civ] = req
+        } else {
+            check(previous.delegateRest == req.delegateRest) {
+                "already committed with delegateRest=${previous.delegateRest} for turn ${game.turns}"
+            }
         }
         val turnBefore = game.turns
         val result = tick()
@@ -369,6 +391,7 @@ class GameHost private constructor(
         recordFrame(timings, modes)
 
         plans.clear()
+        planRevisions.clear()
         reasoning.clear()
         commits.clear()
         pendingSave = null

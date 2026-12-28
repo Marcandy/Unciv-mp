@@ -115,6 +115,7 @@ object MaskedView {
     fun brief(v: CivViewDto, recentEvents: List<String>): String = buildString {
         val m = v.me
         appendLine("Turn ${v.turn}. You lead ${m.civ}${m.team?.let { " ($it)" } ?: ""}. Score ${m.score}.")
+        appendLine("Plan revision ${v.planRevision}.")
         appendLine("Economy: ${m.gold} gold (${signed(m.goldPerTurn)}/turn), science +${m.sciencePerTurn}, culture +${m.culturePerTurn}, happiness ${m.happiness}.")
         appendLine("Research: ${m.researching ?: "nothing"}${m.researchTurns?.let { " ($it turns)" } ?: ""}${queuedAfter(m.researchQueue)}. Techs known: ${m.techsKnown}.")
         appendLine("Army and workers: " + m.units.entries.joinToString { "${it.value} ${it.key}" }.ifEmpty { "none" } + ".")
@@ -143,8 +144,19 @@ object MaskedView {
         v.buyOptions.forEach { (city, opts) -> appendLine("$city can buy: " + opts.entries.take(10).joinToString { "${it.key} (${it.value} gold)" }) }
         appendLine("Culture: ${m.culture} of ${m.nextPolicyCost} for the next policy." +
             if (m.adoptablePolicies.isEmpty()) "" else " You can adopt: " + m.adoptablePolicies.joinToString())
-        if (v.plan.isNotEmpty()) appendLine("Already planned this round: " + v.plan.joinToString("; ") { it.describe() } +
-            if (v.committed) " (committed)" else "")
+        if (v.planBatches.size > 1) {
+            appendLine("Already planned this round. Later batches put builds first and replace earlier research when they specify research.")
+            v.planBatches.forEachIndexed { index, orders ->
+                appendLine("Batch ${index + 1}: " + orders.joinToString("; ") { it.describe() })
+            }
+        } else if (v.plan.isNotEmpty()) {
+            appendLine("Already planned this round: " + v.plan.joinToString("; ") { it.describe() })
+        }
+        if (v.committed) appendLine(when (v.committedDelegateRest) {
+            true -> "Committed with AI help."
+            false -> "Committed without AI help."
+            null -> "Committed."
+        })
         v.teamPlans.forEach { (civ, plan) -> appendLine("Your teammate $civ plans: " + plan.take(20).joinToString("; ") { it.describe() }) }
         if (v.lastOrders.isNotEmpty()) {
             appendLine("Your orders last round:")

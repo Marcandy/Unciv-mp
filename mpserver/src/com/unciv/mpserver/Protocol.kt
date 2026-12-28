@@ -117,13 +117,15 @@ data class IntentBatch(
     val expectedTurn: Int? = null,
     /** Drop everything this seat planned earlier in the round first; with no intents it clears the plan. */
     val replace: Boolean = false,
+    /** Compare with this seat's planRevision in expectedTurn before writing. */
+    val expectedRevision: Int? = null,
 )
 
 @Serializable
 data class IntentResult(val intent: Intent, val accepted: Boolean, val reason: String)
 
 @Serializable
-data class IntentBatchResult(val turn: Int, val results: List<IntentResult>)
+data class IntentBatchResult(val turn: Int, val results: List<IntentResult>, val planRevision: Int = 0)
 
 /**
  * Ends this seat's planning for the round.
@@ -131,7 +133,10 @@ data class IntentBatchResult(val turn: Int, val results: List<IntentResult>)
  * diplomacy or spending. Without it, anything not ordered simply waits, as in single player.
  */
 @Serializable
-data class CommitRequest(val civ: String, val delegateRest: Boolean = true, val expectedTurn: Int? = null)
+data class CommitRequest(
+    val civ: String, val delegateRest: Boolean = true, val expectedTurn: Int? = null,
+    val expectedRevision: Int? = null,
+)
 
 @Serializable
 data class CommitResult(
@@ -244,6 +249,12 @@ data class CivViewDto(
     val units: List<UnitDto> = emptyList(),
     /** Per city, what its owner can buy right now, with the price in gold. */
     val buyOptions: Map<String, Map<String, Int>> = emptyMap(),
+    /** Number of this seat's journaled batches in the open turn, including replacements. */
+    val planRevision: Int = 0,
+    /** This seat's binding choice for the open round, null until committed. */
+    val committedDelegateRest: Boolean? = null,
+    /** Nonempty groups of accepted orders, oldest first. Group boundaries affect production and research. */
+    val planBatches: List<List<Intent>> = emptyList(),
 )
 
 // ---- Replay (spectator snapshots for the demo viewer, admin only) ----

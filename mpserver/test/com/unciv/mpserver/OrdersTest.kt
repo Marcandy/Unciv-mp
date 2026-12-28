@@ -1,5 +1,6 @@
 package com.unciv.mpserver
 
+import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -299,6 +300,110 @@ class OrdersTest {
     private fun submitJson(host: GameHost, json: String) = host.submitIntents(Json.decodeFromString(IntentBatch.serializer(), json))
 
     private fun restored() = GameHost.restore(java.io.File(dataDir, "o"))!!
+
+    private fun commitJson(host: GameHost, json: String) = host.commit(Json.decodeFromString(CommitRequest.serializer(), json))
+
+    @Test fun aStaleEditCannotDuplicateReplaceOrCommitANewerPlan() {
+        val host = newHost("America", "Germany")
+        fun first(turn: Int) = """{"civ":"America","expectedTurn":$turn,"expectedRevision":0,"intents":[{"type":"research","tech":"Mining"}]}"""
+        submitJson(host, first(0))
+        val again = restored()
+        again.touch("America")
+        again.touch("Germany")
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { submitJson(again, first(0)) }
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            submitJson(again, """{"civ":"America","expectedTurn":0,"expectedRevision":0,"replace":true,"intents":[]}""")
+        }
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            commitJson(again, """{"civ":"America","expectedTurn":0,"expectedRevision":0}""")
+        }
+        assertEquals("Mining", again.view("America").plan.single().tech)
+        assertFalse(again.view("America").committed)
+        assertTrue(""""planRevision":1""" in Json.encodeToString(CivViewDto.serializer(), again.view("America")))
+        val clear = """{"civ":"America","expectedTurn":0,"expectedRevision":1,"replace":true,"intents":[]}"""
+        val result = submitJson(again, clear)
+        assertTrue(""""planRevision":2""" in Json.encodeToString(IntentBatchResult.serializer(), result))
+        assertTrue(again.view("America").plan.isEmpty())
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { submitJson(restored(), clear) }
+        assertFalse(commitJson(again, """{"civ":"America","expectedTurn":0,"expectedRevision":2}""").sealed)
+        assertTrue(commitJson(again, """{"civ":"Germany","expectedTurn":0,"expectedRevision":0}""").sealed)
+        submitJson(again, first(1))
+    }
+
+    @Test fun revisionGuardsNeedATurnAndCountEvenLegacyBatches() {
+        val host = newHost("America")
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            submitJson(host, """{"civ":"America","expectedRevision":0,"intents":[]}""")
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            commitJson(host, """{"civ":"America","expectedRevision":0}""")
+        }
+        repeat(2) { submitJson(host, """{"civ":"America","intents":[{"type":"note","text":"again"}]}""") }
+        assertEquals(2, host.view("America").plan.size)
+        assertTrue(commitJson(host, """{"civ":"America","expectedTurn":0,"expectedRevision":2}""").sealed)
+    }
+
+    @Test fun commitRetriesCannotSilentlyChangeWhoMovesTheUnits() {
+        val host = newHost("America", "Germany")
+        val manual = CommitRequest("America", delegateRest = false, expectedTurn = 0)
+        assertFalse(host.commit(manual).sealed)
+        val again = restored()
+        again.touch("Germany")
+        again.touch("America")
+        assertFalse(again.commit(manual).sealed)
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            again.commit(manual.copy(delegateRest = true))
+        }
+        val wire = Json.encodeToString(CivViewDto.serializer(), again.view("America"))
+        assertTrue(""""committedDelegateRest":false""" in wire)
+        assertTrue("Committed without AI help" in again.brief("America"))
+        assertFalse("Committed without AI help" in again.brief("Germany"))
+        assertTrue(again.commit(CommitRequest("Germany")).sealed)
+        assertEquals("PLAN", again.view("America").lastMode)
+        assertFalse("Committed without AI help" in again.brief("America"))
+    }
+
+    @Test fun committedAiHelpIsVisibleEvenWithoutOrders() {
+        val host = newHost("America", "Germany")
+        host.commit(CommitRequest("America"))
+        assertTrue("Committed with AI help" in host.brief("America"))
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            host.commit(CommitRequest("America", delegateRest = false))
+        }
+        host.commit(CommitRequest("Germany"))
+        assertEquals("PLAN+AI", host.view("America").lastMode)
+    }
+
+    @Test fun aReopenedPlanDistinguishesSeparateBuildBatchesFromOneQueue() {
+        val host = hostWithCity("Monument")
+        build(host, "Worker")
+        build(host, "Scout")
+        val again = restored()
+        again.touch("America")
+        val view = again.view("America")
+        assertEquals(listOf("Worker", "Scout"), view.plan.map { it.item })
+        val grouped = view.plan.map { listOf(it) }
+        val wire = Json.encodeToString(CivViewDto.serializer(), view)
+        assertTrue("missing order groups", """"planBatches":${Json.encodeToString(grouped)}""" in wire)
+        assertTrue("Batch 1: build Worker" in again.brief("America"))
+        assertTrue("Batch 2: build Scout" in again.brief("America"))
+        assertFalse("Batch 1: build Worker" in again.brief("Germany"))
+        assertEquals(listOf("Scout", "Worker"), queueAfterRound(again).take(2))
+    }
+
+    @Test fun replacingBatchesShowsOnlyAcceptedOrdersInTheirNewGroup() {
+        val host = hostWithCity("Monument")
+        build(host, "Warrior")
+        val city = host.civ("America")!!.cities.single().name
+        val orders = listOf("Worker", "Scout").map { Intent("build", city = city, item = it) }
+        host.submitIntents(IntentBatch("America", orders + Intent("invalid"), replace = true))
+        host.submitIntents(IntentBatch("America", listOf(Intent("invalid"))))
+        val view = host.view("America")
+        assertEquals(orders, view.plan)
+        val wire = Json.encodeToString(CivViewDto.serializer(), view)
+        assertTrue("missing single group", """"planBatches":[${Json.encodeToString(orders)}]""" in wire)
+        assertEquals(listOf("Worker", "Scout"), queueAfterRound(host).take(2))
+    }
 
     @Test fun aReopenedClientSeesItsPlanAndNobodyElseDoes() {
         val host = newHost("America", "Germany")
