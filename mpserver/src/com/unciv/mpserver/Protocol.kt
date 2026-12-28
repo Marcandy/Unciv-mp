@@ -174,6 +174,9 @@ data class RoundResult(
 // ---- Masked view model (what one civ is allowed to know) ----
 
 @Serializable
+data class VisibleUnitDto(val name: String, val owner: String)
+
+@Serializable
 data class TileDto(
     val x: Int, val y: Int,
     val terrain: String,
@@ -185,6 +188,8 @@ data class TileDto(
     val unitOwner: String? = null,
     val resource: String? = null,
     val improvement: String? = null,
+    /** All units visible to this seat. unit and unitOwner retain the first for older clients. */
+    val visibleUnits: List<VisibleUnitDto> = emptyList(),
 )
 
 @Serializable

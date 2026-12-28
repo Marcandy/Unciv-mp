@@ -131,14 +131,14 @@ def main():
 
     turn = 0
     while turn < args.turns:
-        if args.offline_at and turn == args.offline_at:
-            print(f"turn {turn}: Rome goes OFFLINE for {args.offline_turns} turns, world keeps playing", flush=True)
-            for r in autoplay(g["gameId"], args.offline_turns):
-                print(f"  turn {r['turn']} (AI played Rome) ai={r['timings']['aiMs']}ms", flush=True)
-            seat.presence(True)
-            turn = seat.view()["turn"]
-            continue
         try:
+            if args.offline_at and turn == args.offline_at:
+                print(f"turn {turn}: Rome goes OFFLINE for {args.offline_turns} turns, world keeps playing", flush=True)
+                for r in autoplay(g["gameId"], args.offline_turns, expected_turn=turn):
+                    print(f"  turn {r['turn']} (AI played Rome) ai={r['timings']['aiMs']}ms", flush=True)
+                seat.presence(True)
+                turn = seat.view()["turn"]
+                continue
             if turn % args.every == 0:
                 view = seat.view()
                 turn = view["turn"]

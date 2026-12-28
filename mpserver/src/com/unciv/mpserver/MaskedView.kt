@@ -23,7 +23,7 @@ object MaskedView {
             val tv = gv.getTile(tile)
             if (!tv.isExplored()) return@mapNotNull null
             val visible = tv.isVisible()
-            val unit = if (visible) tv.getVisibleUnits().firstOrNull() else null
+            val units = if (visible) tv.getVisibleUnits().map { VisibleUnitDto(it.name, it.civName) } else emptyList()
             TileDto(
                 x = tile.position.x, y = tile.position.y,
                 terrain = tv.baseTerrain,
@@ -31,8 +31,9 @@ object MaskedView {
                 visible = visible,
                 owner = tv.getOwner()?.civName,
                 city = if (tv.isCityCenter()) tv.getCity()?.name else null,
-                unit = unit?.name,
-                unitOwner = unit?.civName,
+                unit = units.firstOrNull()?.name,
+                unitOwner = units.firstOrNull()?.owner,
+                visibleUnits = units,
                 resource = tv.getViewableResource(gv.civView)?.name,
                 improvement = tv.getShownImprovement(),
             )
@@ -136,9 +137,11 @@ object MaskedView {
             v.knownCivs.forEach { appendLine("- ${it.civ}${if (it.isCityState) " (city-state)" else ""}${it.team?.let { t -> " [$t]" } ?: ""}: ${it.status}, score ${it.score}") }
         }
         val explored = v.tiles.size
-        val visibleEnemies = v.tiles.filter { it.visible && it.unitOwner != null && it.unitOwner != m.civ }
-        appendLine("Map: $explored tiles explored. Foreign units in sight: ${visibleEnemies.size}.")
-        visibleEnemies.take(5).forEach { appendLine("- ${it.unitOwner} ${it.unit} at (${it.x},${it.y})") }
+        val foreignUnits = v.tiles.filter { it.visible }.flatMap { tile ->
+            tile.visibleUnits.filter { it.owner != m.civ }.map { it to tile }
+        }
+        appendLine("Map: $explored tiles explored. Foreign units in sight: ${foreignUnits.size}.")
+        foreignUnits.take(5).forEach { (unit, tile) -> appendLine("- ${unit.owner} ${unit.name} at (${tile.x},${tile.y})") }
         appendLine("Researchable now: " + v.researchable.take(8).joinToString())
         v.buildOptions.forEach { (city, opts) -> appendLine("$city can build: " + opts.take(10).joinToString()) }
         v.buyOptions.forEach { (city, opts) -> appendLine("$city can buy: " + opts.entries.take(10).joinToString { "${it.key} (${it.value} gold)" }) }
