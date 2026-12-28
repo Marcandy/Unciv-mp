@@ -18,7 +18,8 @@ server = MCPServer(
     instructions=(
         "You play one civilization. Each turn: call get_brief, decide, call submit_intents, then end_turn. "
         "You set goals (research, production, policies, purchases) and can order single units; the game's AI moves the rest. "
-        "Pass the brief’s turn as expected_turn to both calls. On a stale turn, refresh and replan. Only use names that appear in the brief."
+        "Pass the brief’s turn as expected_turn and plan revision as expected_revision. Use the returned planRevision "
+        "for the next call. On conflict, refresh and replan. Only use names that appear in the brief."
     ),
 )
 
@@ -36,13 +37,14 @@ def get_view() -> dict:
 @server.tool(description="Submit intents. Each is {type: research|build|buy|policy|move|attack|foundCity|upgrade|hold|note, "
                          "tech?, city?, item?, policy?, unit?, x?, y?, text?}. The order within one call is the order they run in. "
                          "Returns which were accepted and why.")
-def submit_intents(intents: list[dict], reasoning: str = "", expected_turn: int | None = None) -> dict:
-    return seat.submit(intents, reasoning, expected_turn=expected_turn)
+def submit_intents(intents: list[dict], reasoning: str = "", expected_turn: int | None = None,
+                   expected_revision: int | None = None) -> dict:
+    return seat.submit(intents, reasoning, expected_turn=expected_turn, expected_revision=expected_revision)
 
 
 @server.tool(description="End your turn. The server resolves AI civs and returns timings and new events.")
-def end_turn(expected_turn: int | None = None) -> dict:
-    return seat.end_turn(expected_turn=expected_turn)
+def end_turn(expected_turn: int | None = None, expected_revision: int | None = None) -> dict:
+    return seat.end_turn(expected_turn=expected_turn, expected_revision=expected_revision)
 
 
 if __name__ == "__main__":
