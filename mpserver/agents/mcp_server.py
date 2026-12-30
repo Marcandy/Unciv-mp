@@ -13,9 +13,24 @@ from client import Conflict, Seat  # noqa: E402
 from mcp.server import MCPServer  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
+
+class SeatServer(MCPServer):
+    async def call_tool(self, name, arguments, context=None):
+        # The SDK can discard extra arguments before dispatch, silently losing a turn guard.
+        for tool in await self.list_tools():
+            if tool.name != name:
+                continue
+            fields = tool.input_schema["properties"]
+            if arguments.keys() - fields.keys():
+                allowed = ", ".join(fields) or "no arguments"
+                raise ToolError(f"Unknown argument. {name} accepts {allowed}.")
+            break
+        return await super().call_tool(name, arguments, context)
+
+
 seat = Seat(os.environ["GAME_ID"], os.environ.get("SEAT", "Rome"), os.environ["SEAT_TOKEN"])
 
-server = MCPServer(
+server = SeatServer(
     name="unciv-seat",
     instructions=(
         "You play one civilization. Each turn call get_brief, decide, call submit_intents, then end_turn. "
@@ -67,7 +82,7 @@ def end_turn(expected_turn: int | None = None, expected_revision: int | None = N
         return seat.end_turn(delegate_rest=delegate_rest, expected_turn=expected_turn, expected_revision=expected_revision)
 
 
-@server.tool(description="Wait up to 25 seconds for the turn to pass after. Use after=-1 for an immediate summary. "
+@server.tool(description="Wait up to 25 seconds for a turn later than the one specified by after. Use after=-1 for an immediate summary. "
                          "This keeps the seat present. On timeout check turn and winningTeam before waiting again.")
 def wait_for_turn(after: int) -> dict:
     return seat.wait(after)

@@ -168,6 +168,8 @@ Python and the [MCP SDK](https://pypi.org/project/mcp/) installed. For example, 
 `uv run --no-project --with mcp==2.4.1 python /absolute/path/to/mpserver/agents/mcp_server.py`.
 Set `GAME_ID`, `SEAT` (the exact civilization name) and `SEAT_TOKEN` in its environment.
 Set `GAME_URL` if the server is elsewhere. Keep the admin token out of the seat client.
+Use the MCP argument names below. Unknown top-level arguments, including HTTP
+spellings such as `expectedTurn`, are rejected before sending a request.
 
 1. Call `get_brief` or `get_view`. Pass the turn and plan revision as `expected_turn`
    and `expected_revision` to each edit and commit. Use the latest returned `planRevision`.

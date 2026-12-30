@@ -60,6 +60,19 @@ class SeatToolTest(unittest.IsolatedAsyncioTestCase):
         self.request.assert_called_once_with(
             "POST", "/games/game/presence/The%20Netherlands?present=false", {}, token="seat-only")
 
+    async def test_unknown_arguments_never_silently_drop_a_guard_or_choice(self):
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        for tool, arguments, field in (
+            ("submit_intents", {"intents": [], "replace": True, "expectedRevision": 1}, "expected_revision"),
+            ("end_turn", {"delegateRest": False}, "delegate_rest"),
+            ("leave_seat", {"civ": "other"}, "no arguments"),
+        ):
+            with self.subTest(tool=tool):
+                with self.assertRaisesRegex(ToolError, field):
+                    await self.server.call_tool(tool, arguments)
+        self.request.assert_not_called()
+
     async def test_manual_commit_preserves_revision_and_disables_ai(self):
         await self.server.call_tool("end_turn", {"expected_turn": 3, "expected_revision": 2, "delegate_rest": False})
         self.request.assert_called_once_with("POST", "/games/game/commit", {

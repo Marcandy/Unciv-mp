@@ -34,8 +34,13 @@ Archery, both stale edits and stale commits returned 409 guidance. A restart kep
 manual commitment. Waiting returned on Germany's commit and only Archery resolved.
 Leaving released Germany immediately. Rejoining restored normal default AI help.
 
-Passed 21 Python tests with MCP 2.4.1, 6 viewer tests and 76 multiplayer tests with a
-forced test rerun. Without the optional SDK the six MCP tests skip. No external model,
+Review of [PR #9](https://github.com/Marcandy/Unciv-mp/pull/9) reproduced the same SDK
+behavior with the HTTP spellings of the guards. On the first PR commit, three calls
+with unknown arguments reached the server. The adapter now checks top-level names
+against the published tool schema before dispatch.
+
+Passed 22 Python tests with MCP 2.4.1, 6 viewer tests and 76 multiplayer tests with a
+forced test rerun. Without the optional SDK the seven MCP tests skip. No external model,
 full core suite, desktop or mobile run. Abrupt disconnects still rely on presence expiry.
 
 ### Cycle 10, 2026-12-27
