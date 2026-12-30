@@ -221,6 +221,9 @@ def play_turns(args, seat):
             view = seat.view()  # a loss can end this seat's play before the game ends
             if seat_finished(view):
                 break
+            # Older servers report victory only in the public summary.
+            if "winningTeam" not in view and seat_finished(seat.wait(-1)):
+                break
             if view["turn"] <= turn:
                 raise
             print(f"turn {turn} ended before the request arrived, refreshing", flush=True)

@@ -115,6 +115,22 @@ class StrategistTest(unittest.TestCase):
         self.seat.end_turn.assert_called_once_with(expected_turn=0)
         self.export.assert_called_once_with("demo")
 
+    def test_conflict_on_older_server_checks_summary_for_victory(self):
+        self.seat.view.side_effect = [{"turn": 0}, {"turn": 0}]
+        self.seat.submit.side_effect = client.Conflict("game is over")
+        self.seat.wait.return_value = {"turn": 0, "winningTeam": "Axis"}
+        self.demo("--turns", "8")
+        self.seat.wait.assert_called_once_with(-1)
+        self.seat.end_turn.assert_not_called()
+        self.export.assert_called_once_with("demo")
+
+    def test_same_turn_conflict_without_a_winner_still_fails(self):
+        self.seat.view.side_effect = [{"turn": 0}, {"turn": 0, "winningTeam": None}]
+        self.seat.submit.side_effect = client.Conflict("plan changed")
+        with self.assertRaisesRegex(client.Conflict, "plan changed"):
+            self.demo("--turns", "8")
+        self.export.assert_not_called()
+
     def test_offline_victory_stops_decisions(self):
         victory = {"turn": 1, "timings": {"aiMs": 3}, "winningTeam": "Axis"}
         with patch.object(strategist, "autoplay", return_value=[victory]):

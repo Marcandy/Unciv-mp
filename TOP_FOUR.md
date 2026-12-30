@@ -31,7 +31,10 @@ The prior scan treated a missing winner as polish. Playing to victory showed the
 invalid orders. The demo also lost its replay export after Rome's elimination between decisions.
 The demo now stops and exports. Existing order checks still reject late writes.
 
-All four regression checks failed on their old snapshots. Passed 77 Kotlin, 23 Python and 6 viewer tests.
+Review caught a mixed-version failure. Older servers report victory only in the summary, so the
+demo still checks it on conflict when the view lacks that field. Other same-turn conflicts propagate.
+
+All four regression checks failed on their old snapshots. Passed 77 Kotlin, 25 Python and 6 viewer tests.
 In a live MCP and HTTP game the first commit waited for Germany, the second waited for nobody and
 the deadline matched across the view, brief and summary. A pending wait ended on closure with the old
 ID and no clock. A replacement game restarted paused. Both players saw the winner in another game
