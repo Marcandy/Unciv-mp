@@ -158,10 +158,30 @@ the absence. Otherwise the AI plays up to `--offline-turns` rounds (1–1000),
 stopping at the requested final turn or victory. Use full option names.
 `--policy claude` requires `ANTHROPIC_API_KEY`. The persona demo makes no model calls.
 
-`agents/strategist.py` and `agents/mcp_server.py` still work against this API (they need `MP_ADMIN_TOKEN`
-to create a game). The strategist sends the viewed turn with orders and commits. If the timer beats it,
-it drops the stale request and resumes on the current turn. MCP callers should pass the turn from the
-brief or view as `expected_turn` to both `submit_intents` and `end_turn`, then refresh on HTTP 409.
+The strategist sends the viewed turn with orders and commits. If the timer beats it,
+it drops the stale request and resumes on the current turn.
+
+### Play one existing seat through MCP
+
+Configure your MCP client to launch `mpserver/agents/mcp_server.py` over stdio with
+Python and the [MCP SDK](https://pypi.org/project/mcp/) installed. For example, use
+`uv run --no-project --with mcp==2.4.1 python /absolute/path/to/mpserver/agents/mcp_server.py`.
+Set `GAME_ID`, `SEAT` (the exact civilization name) and `SEAT_TOKEN` in its environment.
+Set `GAME_URL` if the server is elsewhere. Keep the admin token out of the seat client.
+
+1. Call `get_brief` or `get_view`. Pass the turn and plan revision as `expected_turn`
+   and `expected_revision` to each edit and commit. Use the latest returned `planRevision`.
+2. `submit_intents` appends by default. Before committing, `replace=true` discards the
+   earlier plan even if all new orders are rejected. Use an empty list to clear it.
+3. `end_turn` delegates remaining work to the AI by default. Use `delegate_rest=false`
+   for a manual turn. On 409 refresh the view before deciding whether to submit again.
+4. If the round is still open, call `wait_for_turn` with `after` set to the committed
+   turn. Check `turn` and `winningTeam` on return. Use `after=-1` for an immediate status.
+5. When stepping away, call `leave_seat` to release other players immediately. This
+   keeps existing commitments. Another seat request marks you present again.
+
+Run `python3 -m unittest discover -s mpserver/agents` with the SDK installed to include
+the MCP tests. The strategist and HTTP client can still run without the SDK.
 
 Note that agents running on the server host can read `data/games/*/save.txt`.
 
