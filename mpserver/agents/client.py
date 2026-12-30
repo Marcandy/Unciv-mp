@@ -57,7 +57,7 @@ class Seat:
                      "expectedRevision": expected_revision}, token=self.token)
 
     def wait(self, after):
-        """Long-poll until the game passes turn `after`; doubles as this seat's heartbeat."""
+        """Heartbeat and wait for turn progress, victory or closure (up to 25 seconds)."""
         return _req("GET", f"/games/{self.game_id}/wait?after={after}&civ={self.civ_path}", token=self.token)
 
     def presence(self, present):

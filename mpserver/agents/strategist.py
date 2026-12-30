@@ -175,6 +175,16 @@ def play(args):
     return g["gameId"]
 
 
+def seat_finished(view):
+    if view.get("winningTeam"):
+        print("winner:", view["winningTeam"])
+        return True
+    if view.get("eliminated"):
+        print("Rome has been eliminated.")
+        return True
+    return False
+
+
 def play_turns(args, seat):
     policy = claude_policy if args.policy == "claude" else persona_policy
     turn = 0
@@ -190,12 +200,15 @@ def play_turns(args, seat):
                         return
                 if turn + count == args.turns:
                     break
-                turn = seat.view()["turn"]  # fetching the new view also brings Rome back online
+                view = seat.view()  # brings Rome back online
+                if seat_finished(view):
+                    break
+                turn = view["turn"]
                 continue
             if turn % args.every == 0:
                 view = seat.view()
                 turn = view["turn"]
-                if turn >= args.turns:
+                if turn >= args.turns or seat_finished(view):
                     break
                 brief = seat.brief()
                 t0 = time.time()
@@ -205,23 +218,25 @@ def play_turns(args, seat):
                 print(f"turn {turn}: {reasoning} [{ok}/{len(intents)} accepted, {time.time()-t0:.1f}s]", flush=True)
             c = seat.end_turn(expected_turn=turn)
         except Conflict:
-            summary = seat.wait(-1)  # immediate summary, even if the game has ended
-            if summary.get("winningTeam"):
-                print("winner:", summary["winningTeam"])
+            view = seat.view()  # a loss can end this seat's play before the game ends
+            if seat_finished(view):
                 break
-            if summary["turn"] <= turn:
+            # Older servers report victory only in the public summary.
+            if "winningTeam" not in view and seat_finished(seat.wait(-1)):
+                break
+            if view["turn"] <= turn:
                 raise
             print(f"turn {turn} ended before the request arrived, refreshing", flush=True)
-            turn = summary["turn"]
+            turn = view["turn"]
             continue
         r = c["round"] or seat.wait(c["turn"])  # the only present seat, so the commit seals the round
-        turn = seat.view()["turn"]
+        view = seat.view()
+        turn = view["turn"]
         if c["round"]:
             t = r["timings"]
             print(f"  -> turn {turn} ai={t['aiMs']}ms seat={t['seatMs']}ms turn={t['turnMs']}ms "
                   f"save={t['saveMs']}ms size={t['saveBytes']//1024}KB", flush=True)
-        if r.get("winningTeam"):
-            print("winner:", r["winningTeam"])
+        if seat_finished(r) or seat_finished(view):
             break
 
 
