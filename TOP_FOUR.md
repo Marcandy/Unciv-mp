@@ -2,15 +2,46 @@
 
 ## Current checkpoint
 
-Cycle 10 verified on `top-four/strategist-demo` from clean `master` at `bbd16f4f5`.
-31 outcomes across ten cycles. Check the [cycle PR](https://github.com/Marcandy/Unciv-mp/pulls?q=is%3Apr+head%3Atop-four%2Fstrategist-demo) before resuming.
-[PR #7](https://github.com/Marcandy/Unciv-mp/pull/7) merged. HB-1 and HB-2 still await the owner.
+Cycle 11 verified on `top-four/mcp-seat-controls` from clean `master` at `0a882348f`.
+35 outcomes across eleven cycles. Check the [cycle PR](https://github.com/Marcandy/Unciv-mp/pulls?q=is%3Apr+head%3Atop-four%2Fmcp-seat-controls) before resuming.
+[PR #8](https://github.com/Marcandy/Unciv-mp/pull/8) merged. HB-1 and HB-2 still await the owner.
 Local delivery evidence is in mpserver/DEV-DIARY.md.
 
 C items, not built: "cannot build X now" does not say the queue is full; a malformed request body gets a vague 400; the brief does not say
 who won (the summary does); `strategist.py` still offers war declarations and does not use the new orders.
 
 ## History
+
+### Cycle 11, 2026-12-30
+
+Baseline green. Ranked from MCP stdio sessions with a scratch two-seat server.
+
+| Snapshot | Tier | Observed gap and decision |
+| --- | --- | --- |
+| c11-1 | A | A manual commitment became PLAN+AI and founded Washington. Pass delegate_rest through and preserve the default AI choice. |
+| c11-2 | A | Clearing a plan acknowledged revision 2 but Mining executed. Forward replace with the existing guards and retain append by default. |
+| c11-3 | B | The SDK hid a 409 behind a generic execution error. Return specific refresh instructions for expected conflicts. Keep unexpected failures private. |
+| c11-4 | B | Germany waited for America after its MCP client exited. Support waiting with a heartbeat or explicitly leaving the seat. Keep disconnect alone reversible. |
+
+HB-2 and HB-1 remain owner decisions. Use the existing Python seat client and SDK.
+Each operation must still use seat credentials and the existing HTTP API. Roll back the MCP
+adapter, tests and documentation together.
+
+Each snapshot failed its new test. Direct HTTP testing in earlier cycles missed the
+SDK silently dropping arguments outside the advertised schema. Tested via MCP stdio
+with a real server and no admin token in the adapter. After clearing Mining and choosing
+Archery, both stale edits and stale commits returned 409 guidance. A restart kept the
+manual commitment. Waiting returned on Germany's commit and only Archery resolved.
+Leaving released Germany immediately. Rejoining restored normal default AI help.
+
+Review of [PR #9](https://github.com/Marcandy/Unciv-mp/pull/9) reproduced the same SDK
+behavior with the HTTP spellings of the guards. On the first PR commit, three calls
+with unknown arguments reached the server. The adapter now checks top-level names
+against the published tool schema before dispatch.
+
+Passed 22 Python tests with MCP 2.4.1, 6 viewer tests and 76 multiplayer tests with a
+forced test rerun. Without the optional SDK the seven MCP tests skip. No external model,
+full core suite, desktop or mobile run. Abrupt disconnects still rely on presence expiry.
 
 ### Cycle 10, 2026-12-27
 
