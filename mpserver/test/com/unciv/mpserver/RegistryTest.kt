@@ -1,5 +1,9 @@
 package com.unciv.mpserver
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,9 +37,46 @@ class RegistryTest {
         first.civ("Germany")!!.units.getCivUnits().toList().forEach { it.destroy() }
         first.autoplay(1)
         assertEquals("A", first.winningTeam)
+        val restored = GameRegistry.restoreLatest(dir)!!
+        assertEquals("A", restored.winningTeam)
+        for (host in listOf(first, restored)) {
+            assertEquals("A", host.view("America").winningTeam)
+            assertNull(host.view("America").roundDeadline)
+            assertFalse(host.view("America").eliminated)
+            assertTrue("Game over. Team A won." in host.brief("America"))
+            assertFalse("Intents you can submit" in host.brief("America"))
+        }
+        runBlocking {
+            withTimeout(2000) {
+                first.awaitTurnAfter(first.savedTurn)
+                restored.awaitTurnAfter(restored.savedTurn)
+            }
+        }
         val second = GameRegistry.create(request, dir)
         second.touch("America")
         assertTrue(second.commit(CommitRequest("America")).sealed)
+    }
+
+    @Test fun pollsFollowSavedTurnsAndOnlySuccessfulClosure() = runBlocking {
+        val host = GameRegistry.create(request, dir)
+        host.touch("America")
+        val advance = async(start = CoroutineStart.UNDISPATCHED) { host.awaitTurnAfter(0) }
+        assertFalse(advance.isCompleted)
+        host.commit(CommitRequest("America"))
+        withTimeout(2000) { advance.await() }
+
+        val end = async(start = CoroutineStart.UNDISPATCHED) { host.awaitTurnAfter(1) }
+        val blocked = File(dir, "${host.gameId}/closed.tmp")
+        assertTrue(blocked.mkdir())
+        assertThrows(java.io.IOException::class.java) { GameRegistry.close() }
+        assertFalse(host.summary().closed)
+        assertNotNull(host.deadline())
+        assertFalse(end.isCompleted)
+        assertTrue(blocked.delete())
+        GameRegistry.close()
+        withTimeout(2000) { end.await() }
+        assertTrue(host.summary().closed)
+        assertEquals(1, host.summary().turn)
     }
 
     @Test fun aClosedGameIsNotRestoredAndTakesNoMoreOrders() {
@@ -43,6 +84,7 @@ class RegistryTest {
         first.touch("America")
         assertNotNull(GameRegistry.restoreLatest(dir))
         GameRegistry.close()
+        assertNull(first.summary().roundDeadline)
         assertNull(GameRegistry.restoreLatest(dir))
         assertThrows(IllegalStateException::class.java) { first.commit(CommitRequest("America")) }
         assertNull(first.tick())

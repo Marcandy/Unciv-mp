@@ -3,6 +3,8 @@ package com.unciv.mpserver
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -505,7 +507,11 @@ class OrdersTest {
         host.touch("America")
         submitJson(host, """{"civ":"America","intents":[{"type":"note","text":"last"}]}""")
         host.commit(CommitRequest("America"))
+        // Restarts pause the clock. Compare the complete briefs with both games paused.
+        assertNotNull(host.view("America").roundDeadline)
+        host.leave("America")
         val again = restored()
+        assertNull(again.view("America").roundDeadline)
         assertEquals(host.brief("America"), again.brief("America"))
         assertEquals(host.view("America").tiles.count { it.visible }, again.view("America").tiles.count { it.visible })
         assertTrue("- note: done" in again.brief("America"))

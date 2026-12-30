@@ -33,7 +33,8 @@ seat = Seat(os.environ["GAME_ID"], os.environ.get("SEAT", "Rome"), os.environ["S
 server = SeatServer(
     name="unciv-seat",
     instructions=(
-        "You play one civilization. Each turn call get_brief, decide, call submit_intents, then end_turn. "
+        "You play one civilization. Each turn call get_brief. Stop on victory, elimination or closure. "
+        "If you can still plan, decide, call submit_intents, then end_turn. "
         "You set goals and can order single units. The AI handles the rest unless you end_turn with delegate_rest=false. "
         "Pass the brief’s turn as expected_turn and plan revision as expected_revision. Use the returned planRevision "
         "for the next call. On conflict refresh the view. If already committed, wait_for_turn with after set "
@@ -83,7 +84,7 @@ def end_turn(expected_turn: int | None = None, expected_revision: int | None = N
 
 
 @server.tool(description="Wait up to 25 seconds for a turn later than the one specified by after. Use after=-1 for an immediate summary. "
-                         "This keeps the seat present. On timeout check turn and winningTeam before waiting again.")
+                         "This keeps the seat present. Check turn, winningTeam and closed before waiting again.")
 def wait_for_turn(after: int) -> dict:
     return seat.wait(after)
 

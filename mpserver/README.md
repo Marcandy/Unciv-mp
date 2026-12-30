@@ -60,6 +60,10 @@ A later batch in the same round is a newer decision: its builds go in front and 
 Buying a queued item removes its first entry. The remaining builds in that batch still go ahead of older orders.
 Until it commits, a seat can start over with `"replace": true` in the batch (no intents = empty plan). The view shows the
 open round's `plan` and `committed`, so a reopened client can pick up where it was.
+The view includes the same `roundDeadline` as the summary in Unix milliseconds.
+The brief shows it in UTC. Paused and finished games have no deadline.
+The commit response lists pending seats in `waitingFor` for its returned turn.
+Once `sealed` is true that list is empty.
 Use `planBatches` to see the accepted orders grouped by submission, oldest first.
 Empty and rejected groups are omitted. The flat `plan` alone loses priority information.
 For example, separate Worker then Scout submissions put Scout first. Resending the
@@ -111,7 +115,7 @@ shared vision, starting positions grouped by team, open borders between teammate
 |---|---|---|---|
 | POST | `/games` | admin | Create. Body `CreateGameRequest` (teams, externalSeats, mapSize, turnTimer). Returns `gameId` and a token per seat. |
 | GET | `/games/{id}` | none | Turn, seats with team/presence/committed, round deadline, winning team |
-| GET | `/games/{id}/wait?after=N&civ=X` | seat (optional) | Long-poll until turn > N (25 s max). With a token it is the seat's heartbeat. |
+| GET | `/games/{id}/wait?after=N&civ=X` | seat (optional) | Wait until turn > N, victory or closure (25 s max). With a token it is the seat's heartbeat. |
 | GET | `/games/{id}/view/{civ}` | seat | Masked view model |
 | GET | `/games/{id}/brief/{civ}` | seat | Same view as text |
 | POST | `/games/{id}/intents` | seat | `IntentBatch` → planned / rejected with reasons |
@@ -159,7 +163,8 @@ stopping at the requested final turn or victory. Use full option names.
 `--policy claude` requires `ANTHROPIC_API_KEY`. The persona demo makes no model calls.
 
 The strategist sends the viewed turn with orders and commits. If the timer beats it,
-it drops the stale request and resumes on the current turn.
+it drops the stale request and resumes on the current turn. If Rome is eliminated
+while other teams are still playing, the demo stops and exports the replay so far.
 
 ### Play one existing seat through MCP
 
@@ -171,14 +176,16 @@ Set `GAME_URL` if the server is elsewhere. Keep the admin token out of the seat 
 Use the MCP argument names below. Unknown top-level arguments, including HTTP
 spellings such as `expectedTurn`, are rejected before sending a request.
 
-1. Call `get_brief` or `get_view`. Pass the turn and plan revision as `expected_turn`
+1. Call `get_brief` or `get_view`. Stop sending orders on `winningTeam` or `eliminated`.
+   Pass the turn and plan revision as `expected_turn`
    and `expected_revision` to each edit and commit. Use the latest returned `planRevision`.
 2. `submit_intents` appends by default. Before committing, `replace=true` discards the
    earlier plan even if all new orders are rejected. Use an empty list to clear it.
 3. `end_turn` delegates remaining work to the AI by default. Use `delegate_rest=false`
    for a manual turn. On 409 refresh the view before deciding whether to submit again.
 4. If the round is still open, call `wait_for_turn` with `after` set to the committed
-   turn. Check `turn` and `winningTeam` on return. Use `after=-1` for an immediate status.
+   turn. Stop on `winningTeam` or `closed`. A pending wait can report closure, then new requests
+   for that game return 404. Check `turn` before planning again. Use `after=-1` for immediate status.
 5. When stepping away, call `leave_seat` to release other players immediately. This
    keeps existing commitments. Another seat request marks you present again.
 

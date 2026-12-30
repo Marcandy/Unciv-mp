@@ -89,6 +89,8 @@ data class GameSummary(
     /** Epoch millis when the current round seals even if PRESENT seats have not committed. Null while paused. */
     val roundDeadline: Long?,
     val winningTeam: String? = null,
+    /** An in-flight poll can outlive the host's decision to close this game. */
+    val closed: Boolean = false,
 )
 
 /** One player's intent. Checked against that player's knowledge on submit, applied when the round resolves. */
@@ -143,6 +145,7 @@ data class CommitResult(
     val turn: Int,
     /** True when this commit sealed the round; [round] then holds its result, with only this seat's orders. */
     val sealed: Boolean,
+    /** Present seats still needed for [turn]. Empty once this round seals. */
     val waitingFor: List<String>,
     val round: RoundResult? = null,
 )
@@ -260,6 +263,11 @@ data class CivViewDto(
     val committedDelegateRest: Boolean? = null,
     /** Nonempty groups of accepted orders, oldest first. Group boundaries affect production and research. */
     val planBatches: List<List<Intent>> = emptyList(),
+    val winningTeam: String? = null,
+    /** This seat can still spectate after losing its civilization. */
+    val eliminated: Boolean = false,
+    /** Same epoch milliseconds as GameSummary.roundDeadline, sampled with this turn's plan. */
+    val roundDeadline: Long? = null,
 )
 
 // ---- Replay (spectator snapshots for the demo viewer, admin only) ----

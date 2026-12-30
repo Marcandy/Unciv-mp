@@ -2,15 +2,41 @@
 
 ## Current checkpoint
 
-Cycle 11 verified on `top-four/mcp-seat-controls` from clean `master` at `0a882348f`.
-35 outcomes across eleven cycles. Check the [cycle PR](https://github.com/Marcandy/Unciv-mp/pulls?q=is%3Apr+head%3Atop-four%2Fmcp-seat-controls) before resuming.
-[PR #8](https://github.com/Marcandy/Unciv-mp/pull/8) merged. HB-1 and HB-2 still await the owner.
+Cycle 12 verified on `top-four/round-status` from clean `master` at `7cf564cea`.
+39 outcomes across twelve cycles. Check the [cycle PR](https://github.com/Marcandy/Unciv-mp/pulls?q=is%3Apr+head%3Atop-four%2Fround-status) before resuming.
+[PR #9](https://github.com/Marcandy/Unciv-mp/pull/9) merged. HB-1 and HB-2 still await the owner.
 Local delivery evidence is in mpserver/DEV-DIARY.md.
 
-C items, not built: "cannot build X now" does not say the queue is full; a malformed request body gets a vague 400; the brief does not say
-who won (the summary does); `strategist.py` still offers war declarations and does not use the new orders.
+Deferred C items include vague queue-full and malformed-body errors.
+`strategist.py` still offers war declarations and does not use the new orders.
 
 ## History
+
+### Cycle 12, 2026-12-30
+
+Ranked after a two-seat HTTP walk and a Tiny game that ended on turn 204. HB-1 (team communication)
+and HB-2 (replay or orders) still depend on owner choices. No overlap with these fixes.
+
+1. A. The sealing commit listed both seats as pending for turn 0. Scope the roster to its returned turn.
+   Keep Germany pending on the first commit. Check a solo seal too.
+2. A. A poll across host closure returned a live deadline after 25 seconds even with a replacement game.
+   A poll at the winning turn also waited 25 seconds. Wake on durable closure or victory and mark closure
+   in the old summary. Check normal waits, failed writes and restored winners.
+3. A. Both seats were told to submit orders after victory and got 409. Show the winner and own elimination
+   in the view and stop prompting ineligible seats in the brief. Check a living player can still plan.
+4. B. A timed seat must pair two requests to know its planning window. Include the summary deadline with
+   the same turn's view and brief. Check that reading it never extends the clock or starts a paused game.
+
+The prior scan treated a missing winner as polish. Playing to victory showed the brief actively invited
+invalid orders. The demo also lost its replay export after Rome's elimination between decisions.
+The demo now stops and exports. Existing order checks still reject late writes.
+
+All four regression checks failed on their old snapshots. Passed 77 Kotlin, 23 Python and 6 viewer tests.
+In a live MCP and HTTP game the first commit waited for Germany, the second waited for nobody and
+the deadline matched across the view, brief and summary. A pending wait ended on closure with the old
+ID and no clock. A replacement game restarted paused. Both players saw the winner in another game
+and a final-turn wait took 0.01 seconds. Failed closure and restored victory also passed locally.
+Revert this batch to roll back. No journal or save changes.
 
 ### Cycle 11, 2026-12-30
 

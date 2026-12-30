@@ -4,6 +4,7 @@ import com.unciv.logic.GameInfo
 import com.unciv.logic.civilization.Civilization
 import com.unciv.ui.screens.victoryscreen.RankingType
 import com.unciv.view.GameView
+import java.time.Instant
 
 /**
  * Builds what one civ is allowed to know, on top of upstream's com.unciv.view layer
@@ -115,16 +116,20 @@ object MaskedView {
     /** Narrated text for LLM seats (lesson from civ6-mcp: models reason better over prose than raw state). */
     fun brief(v: CivViewDto, recentEvents: List<String>): String = buildString {
         val m = v.me
+        val canPlan = v.winningTeam == null && !v.eliminated && !v.committed
         appendLine("Turn ${v.turn}. You lead ${m.civ}${m.team?.let { " ($it)" } ?: ""}. Score ${m.score}.")
+        v.winningTeam?.let { appendLine("Game over. Team $it won.") }
+        if (v.eliminated) appendLine("Your civilization has been eliminated. You can only spectate.")
+        v.roundDeadline?.let { appendLine("Round deadline ${Instant.ofEpochMilli(it)}.") }
         appendLine("Plan revision ${v.planRevision}.")
         appendLine("Economy: ${m.gold} gold (${signed(m.goldPerTurn)}/turn), science +${m.sciencePerTurn}, culture +${m.culturePerTurn}, happiness ${m.happiness}.")
         appendLine("Research: ${m.researching ?: "nothing"}${m.researchTurns?.let { " ($it turns)" } ?: ""}${queuedAfter(m.researchQueue)}. Techs known: ${m.techsKnown}.")
         appendLine("Army and workers: " + m.units.entries.joinToString { "${it.value} ${it.key}" }.ifEmpty { "none" } + ".")
         v.units.take(30).forEach { u ->
-            appendLine("- ${u.name} ${u.id} at (${u.x},${u.y})" + (if (u.canFoundCity) ", can found a city here" else "") +
+            appendLine("- ${u.name} ${u.id} at (${u.x},${u.y})" + (if (canPlan && u.canFoundCity) ", can found a city here" else "") +
                 (u.movingTo?.let { ", moving to (${it.x},${it.y})" } ?: "") +
-                (u.upgradeTo?.let { ", can become $it (${u.upgradeCost} gold)" } ?: "") +
-                if (u.attackTargets.isEmpty()) "" else ", can attack " + u.attackTargets.joinToString(" ") { "(${it.x},${it.y})" })
+                (u.upgradeTo?.takeIf { canPlan }?.let { ", can become $it (${u.upgradeCost} gold)" } ?: "") +
+                if (!canPlan || u.attackTargets.isEmpty()) "" else ", can attack " + u.attackTargets.joinToString(" ") { "(${it.x},${it.y})" })
         }
         appendLine("Cities:")
         v.cities.forEach { city ->
@@ -142,11 +147,13 @@ object MaskedView {
         }
         appendLine("Map: $explored tiles explored. Foreign units in sight: ${foreignUnits.size}.")
         foreignUnits.take(5).forEach { (unit, tile) -> appendLine("- ${unit.owner} ${unit.name} at (${tile.x},${tile.y})") }
-        appendLine("Researchable now: " + v.researchable.take(8).joinToString())
-        v.buildOptions.forEach { (city, opts) -> appendLine("$city can build: " + opts.take(10).joinToString()) }
-        v.buyOptions.forEach { (city, opts) -> appendLine("$city can buy: " + opts.entries.take(10).joinToString { "${it.key} (${it.value} gold)" }) }
+        if (canPlan) {
+            appendLine("Researchable now: " + v.researchable.take(8).joinToString())
+            v.buildOptions.forEach { (city, opts) -> appendLine("$city can build: " + opts.take(10).joinToString()) }
+            v.buyOptions.forEach { (city, opts) -> appendLine("$city can buy: " + opts.entries.take(10).joinToString { "${it.key} (${it.value} gold)" }) }
+        }
         appendLine("Culture: ${m.culture} of ${m.nextPolicyCost} for the next policy." +
-            if (m.adoptablePolicies.isEmpty()) "" else " You can adopt: " + m.adoptablePolicies.joinToString())
+            if (!canPlan || m.adoptablePolicies.isEmpty()) "" else " You can adopt: " + m.adoptablePolicies.joinToString())
         if (v.planBatches.size > 1) {
             appendLine("Already planned this round. Later batches put builds first and replace earlier research when they specify research.")
             v.planBatches.forEachIndexed { index, orders ->
@@ -169,7 +176,7 @@ object MaskedView {
             appendLine("Since your last turn:")
             recentEvents.take(10).forEach { appendLine("- $it") }
         }
-        appendLine("Intents you can submit: research {tech}, build {city,item}, buy {city,item}, policy {policy}, move {unit,x,y}, attack {unit,x,y}, foundCity {unit}, upgrade {unit}, hold {unit}, note {text}. Diplomacy is fixed by team.")
+        if (canPlan) appendLine("Intents you can submit: research {tech}, build {city,item}, buy {city,item}, policy {policy}, move {unit,x,y}, attack {unit,x,y}, foundCity {unit}, upgrade {unit}, hold {unit}, note {text}. Diplomacy is fixed by team.")
     }
 
     private fun Intent.describe() = listOfNotNull(type, tech, policy, item, city?.let { "in $it" }, unit?.toString(),

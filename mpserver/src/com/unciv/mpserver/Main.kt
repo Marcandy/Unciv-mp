@@ -28,7 +28,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -192,7 +191,7 @@ fun main(args: Array<String>) {
                 call.onGame { host.summary() }
             }
 
-            /** Long-poll: returns once the game has passed turn `after` (or after 25 s). With a seat token it is also a heartbeat. */
+            /** Wait for turn progress, victory or closure. With a seat token this is also a heartbeat. */
             get("/games/{id}/wait") {
                 val host = call.host() ?: return@get
                 val after = call.request.queryParameters["after"]?.toIntOrNull() ?: -1
@@ -202,7 +201,7 @@ fun main(args: Array<String>) {
                     if (!withContext(gameThread) { GameRegistry.authorizeSeat(host, civ, token) })
                         return@get call.respond(HttpStatusCode.Forbidden, mapOf("error" to "seat token required for $civ"))
                 }
-                withTimeoutOrNull(25_000) { host.turn.first { it > after } }
+                withTimeoutOrNull(25_000) { host.awaitTurnAfter(after) }
                 call.onGame { host.summary() }
             }
 

@@ -17,7 +17,7 @@ import com.unciv.models.metadata.Player
 import com.unciv.models.ruleset.RulesetCache
 import com.unciv.ui.screens.victoryscreen.RankingType
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -73,9 +73,14 @@ class GameHost private constructor(
 
     private var closed = false
 
-    private val _turn = MutableStateFlow(0)
-    /** Readable from any thread: lets HTTP long-polls wait without touching the game thread. */
-    val turn: StateFlow<Int> get() = _turn
+    private data class PublishedRound(val turn: Int, val ended: Boolean = false)
+    private val published = MutableStateFlow(PublishedRound(0))
+    val savedTurn: Int get() = published.value.turn
+
+    /** Polls can wait off the game thread, including when a game ends without advancing the turn. */
+    suspend fun awaitTurnAfter(after: Int) {
+        published.first { it.ended || it.turn > after }
+    }
 
     companion object {
         const val MAX_PLAN = 500
@@ -121,7 +126,7 @@ class GameHost private constructor(
             // A seat given out after the last save is still an AI civ in that save
             for (civ in seats.keys) host.civ(civ)?.playerType = PlayerType.Human
             host.winningTeam = TeamRules.winningTeam(game, meta.request.teams)
-            host._turn.value = game.turns
+            host.published.value = PublishedRound(game.turns, host.winningTeam != null)
             return host
         }
     }
@@ -194,11 +199,13 @@ class GameHost private constructor(
     fun view(civName: String): CivViewDto {
         requireSaved()
         val batches = plans[civName].orEmpty().toList()
-        return MaskedView.build(game, civ(civName) ?: error("Unknown civ $civName")) { TeamRules.teamOf(request.teams, it) }
+        val player = civ(civName) ?: error("Unknown civ $civName")
+        return MaskedView.build(game, player) { TeamRules.teamOf(request.teams, it) }
             .copy(lastOrders = lastResult?.intentResults?.get(civName).orEmpty(), lastMode = lastResult?.seatModes?.get(civName),
                 plan = batches.flatten(), planBatches = batches, committed = civName in commits,
                 teamPlans = teamPlans(civName), planRevision = revision(civName),
-                committedDelegateRest = commits[civName]?.delegateRest)
+                committedDelegateRest = commits[civName]?.delegateRest,
+                winningTeam = winningTeam, eliminated = !player.isAlive(), roundDeadline = deadline())
     }
 
     private fun teamPlans(civName: String): Map<String, List<Intent>> {
@@ -211,16 +218,17 @@ class GameHost private constructor(
 
     fun brief(civName: String): String = MaskedView.brief(view(civName), events[civName].orEmpty())
 
-    fun deadline(): Long? = if (paused || winningTeam != null || pendingSave != null) null
+    fun deadline(): Long? = if (closed || paused || winningTeam != null || pendingSave != null) null
         else roundOpenedAt + request.turnTimer.secondsFor(game.turns) * 1000L
 
     fun summary(now: Long = System.currentTimeMillis()) = GameSummary(
-        gameId, turn.value,
+        gameId, savedTurn,
         seats.values.map { SeatInfo(it.civ, it.team, "external", it.presence(now).name, it.civ in commits) } +
             game.civilizations.filter { it.isMajorCiv() && it.civName !in seats }
                 .map { SeatInfo(it.civName, TeamRules.teamOf(request.teams, it.civName), "unciv-ai", Presence.PRESENT.name) },
         deadline(),
         winningTeam,
+        closed,
     )
 
     // ---------------- Planning ----------------
@@ -275,7 +283,7 @@ class GameHost private constructor(
         val result = tick()
         // Other seats' orders are secret, above all from the enemy: they read their own in the view
         val ownResult = result?.copy(intentResults = result.intentResults.filterKeys { it == req.civ })
-        return CommitResult(if (result != null) turnBefore else game.turns, result != null, waitingFor(), ownResult)
+        return CommitResult(turnBefore, result != null, if (result == null) waitingFor() else emptyList(), ownResult)
     }
 
     /**
@@ -306,6 +314,7 @@ class GameHost private constructor(
     fun close() {
         store.markClosed()
         closed = true
+        published.value = PublishedRound(savedTurn, ended = true)
     }
 
     private fun waitingFor(now: Long = System.currentTimeMillis()) =
@@ -397,7 +406,7 @@ class GameHost private constructor(
         commits.clear()
         pendingSave = null
         roundOpenedAt = System.currentTimeMillis()
-        _turn.value = game.turns
+        published.value = PublishedRound(game.turns, winningTeam != null)
         return result
     }
 
@@ -475,7 +484,7 @@ class GameHost private constructor(
         },
         seats.keys.toList(),
         frames.toList(),
-        savedTurn = turn.value,
+        savedTurn = savedTurn,
     )
 }
 

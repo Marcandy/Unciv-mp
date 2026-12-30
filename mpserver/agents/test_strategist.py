@@ -108,6 +108,13 @@ class StrategistTest(unittest.TestCase):
         advance.assert_called_once_with("demo", 1, expected_turn=1)
         self.seat.end_turn.assert_called_with(expected_turn=2)
 
+    def test_eliminated_rome_exports_instead_of_trying_another_commit(self):
+        self.seat.view.side_effect = [{"turn": 0}, {"turn": 1, "eliminated": True}]
+        self.seat.end_turn.side_effect = [self.seat.end_turn.return_value, client.Conflict("Rome is eliminated")]
+        self.demo("--turns", "8", "--every", "3")
+        self.seat.end_turn.assert_called_once_with(expected_turn=0)
+        self.export.assert_called_once_with("demo")
+
     def test_offline_victory_stops_decisions(self):
         victory = {"turn": 1, "timings": {"aiMs": 3}, "winningTeam": "Axis"}
         with patch.object(strategist, "autoplay", return_value=[victory]):

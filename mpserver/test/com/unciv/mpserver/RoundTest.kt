@@ -182,8 +182,12 @@ class RoundTest {
         val first = host.commit(CommitRequest("America"))
         assertFalse(first.sealed)
         assertEquals(listOf("Germany"), first.waitingFor)
+        assertFalse("Intents you can submit" in host.brief("America"))
+        assertTrue("Intents you can submit" in host.brief("Germany"))
         val second = host.commit(CommitRequest("Germany"))
         assertTrue(second.sealed)
+        assertEquals(0, second.turn)
+        assertTrue(second.waitingFor.isEmpty())
         assertEquals(1, host.game.turns)
         assertEquals(mapOf("America" to "PLAN+AI", "Germany" to "PLAN+AI"), second.round!!.seatModes)
     }
@@ -193,6 +197,7 @@ class RoundTest {
         host.touch("America") // Germany never connects
         val res = host.commit(CommitRequest("America"))
         assertTrue(res.sealed)
+        assertTrue(res.waitingFor.isEmpty())
         assertEquals("AI", res.round!!.seatModes["Germany"])
     }
 
@@ -287,7 +292,7 @@ class RoundTest {
 
         assertTrue(blocked.delete())
         host.leave("America") // retry must still finish with nobody connected
-        assertEquals(1, host.turn.value)
+        assertEquals(1, host.savedTurn)
         assertEquals("once", host.view("America").lastOrders.single().intent.text)
         val again = GameHost.restore(dir)!!
         assertEquals(listOf(0, 1), again.replay().frames.map { it.turn })
@@ -307,7 +312,7 @@ class RoundTest {
         assertTrue(frames.mkdir()) // even a privileged test runner cannot append to a directory
         host.submitIntents(IntentBatch("America", listOf(Intent("note", text = "once"))))
         assertTrue(host.commit(CommitRequest("America")).sealed)
-        assertEquals(1, host.turn.value)
+        assertEquals(1, host.savedTurn)
         val view = host.view("America")
         assertTrue(view.plan.isEmpty())
         assertFalse(view.committed)
@@ -415,6 +420,12 @@ class RoundTest {
         assertThrows(IllegalStateException::class.java) { host.commit(CommitRequest("Germany")) }
         assertThrows(IllegalStateException::class.java) { host.submitIntents(IntentBatch("Germany", listOf(Intent("note")))) }
         assertEquals("Germany", host.view("Germany").me.civ)
+        assertTrue(host.view("Germany").eliminated)
+        assertFalse(host.view("America").eliminated)
+        assertNull(host.view("America").winningTeam)
+        assertTrue("eliminated" in host.brief("Germany"))
+        assertFalse("Intents you can submit" in host.brief("Germany"))
+        assertTrue("Intents you can submit" in host.brief("America"))
         assertTrue(host.commit(CommitRequest("America")).sealed)
     }
 
@@ -430,12 +441,18 @@ class RoundTest {
     @Test fun heartbeatStartsTimerWithoutExtendingItAndResumeGetsFreshTimer() {
         val host = newHost()
         val now = System.currentTimeMillis()
+        assertFalse("Round deadline" in host.brief("America"))
+        assertNull(host.view("America").roundDeadline)
         host.touch("America", now)
         assertEquals(now + 12_000, host.deadline())
+        assertTrue("Round deadline ${java.time.Instant.ofEpochMilli(now + 12_000)}" in host.brief("America"))
         host.touch("America", now + 1000)
         assertEquals(now + 12_000, host.deadline())
+        assertEquals(now + 12_000, host.view("America").roundDeadline)
+        assertEquals(host.summary().roundDeadline, host.view("America").roundDeadline)
         assertNull(host.tick(now + Seat.PRESENT_WINDOW_MS + 1000))
         assertNull(host.deadline())
+        assertNull(host.view("America").roundDeadline)
         host.touch("America", now + Seat.PRESENT_WINDOW_MS + 2000)
         assertEquals(now + Seat.PRESENT_WINDOW_MS + 14_000, host.deadline())
         assertFalse(Seat("America", "token", "Allies").presence(1) == Presence.PRESENT)
